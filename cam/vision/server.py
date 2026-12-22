@@ -41,6 +41,8 @@ PREVIEW_SIZE = (640, 360)
 PREVIEW_FPS = 12
 # Une vue est reprise pour la reconnaissance au branchement, puis toutes les 30 s pendant l'aperçu.
 VIEW_EVERY = 30
+PROBE_SECONDS = 8  # caméra ouverte le temps de la reconnaître (lent au démarrage du Pi 5)
+RETRY_EVERY = 10  # caméra pas reconnue : nouvel essai toutes les 10 s
 MOTION_TOPIC = "thibsdarts/cam/motion"
 CMD_TOPIC = "thibsdarts/cam/cmd"
 # Le vidéoprojecteur annonce ses animations : la détection attend que l'image redevienne fixe,
@@ -116,6 +118,7 @@ class Camera:
         self.error = None
         self.last_use = 0.0
         self.probe_until = 0.0
+        self.probed = 0.0
         self.motion = 0.0
         self.view = None  # (image grise, features) pour la reconnaissance
         self.view_time = 0.0
@@ -150,7 +153,8 @@ class Camera:
         """Ouvre la caméra quelques secondes, le temps de prendre une vue pour la reconnaître."""
         with self.cond:
             self.view_time = 0.0
-            self.probe_until = time.monotonic() + 4
+            self.probed = time.monotonic()
+            self.probe_until = self.probed + PROBE_SECONDS
             self._start()
 
     def wait_frame(self, after, timeout=3.0):
@@ -448,6 +452,22 @@ class Registry:
                     changed = True
         if changed:
             self.reassign()
+
+    def retry_unknown(self):
+        """Caméra branchée mais pas reconnue (démarrage lent, exposition pas stable, erreur) : on réessaie.
+        Sans ça, il fallait ouvrir Réglages > Caméras pour que la détection démarre."""
+        if not self.refs or not self.refs.refs:
+            return
+        now = time.monotonic()
+        with self.lock:
+            cams = list(self.cams.values())
+        named = {c.label for c in cams if c.label}
+        if all(n in named for n in self.refs.names()):
+            return
+        for c in cams:
+            if c.label is None and c.plugged and not c.streaming and now - c.probed >= RETRY_EVERY:
+                print(f"caméra {c.id} pas reconnue{f' ({c.error})' if c.error else ''} : nouvel essai", flush=True)
+                c.probe()
 
     def reassign(self):
         with self.lock:
@@ -916,6 +936,7 @@ def main():
         n = 0
         while True:
             registry.scan()
+            registry.retry_unknown()
             n += 1
             if n % 10 == 0:
                 registry.publish_status("online")  # température à jour toutes les 30 s

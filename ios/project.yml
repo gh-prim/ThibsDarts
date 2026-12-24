@@ -10,6 +10,7 @@ settings:
     SWIFT_VERSION: "5.0"
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "3"
+    DEVELOPMENT_TEAM: 52S288U9A6
 targets:
   ThibsDarts:
     type: application
@@ -33,6 +34,7 @@ targets:
         UILaunchScreen:
           UIColorName: ""
         UIUserInterfaceStyle: Dark
+        ITSAppUsesNonExemptEncryption: false
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
         UIAppFonts:
@@ -72,6 +74,7 @@ targets:
         UILaunchScreen:
           UIColorName: ""
         UIUserInterfaceStyle: Dark
+        ITSAppUsesNonExemptEncryption: false
         UIAppFonts:
           - lucide.ttf
           - PermanentMarker.ttf

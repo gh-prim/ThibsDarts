@@ -528,6 +528,7 @@ fn suites_comme_python() {
     let mut l = Lines { all: text.lines().map(|s| s.split(' ').map(String::from).collect()).collect(), at: 0 };
     let (mut steps, mut darts, mut takeouts, mut worst, mut decoded) = (0, 0, 0, 0f64, 0usize);
     let mut via_service = 0;
+    let (mut seq_no, mut debug_shots) = (0, 0);
     while l.peek().is_some() {
         let cfg = l.nums("seq");
         let cals: Vec<Calibration> = (0..3).map(|_| read_cal(&mut l)).collect();
@@ -546,6 +547,16 @@ fn suites_comme_python() {
         assert!(matches!(started[..], [Out::Status]));
         let mut same_cams = true;
         let mut sent = 0;
+        // Un film sur deux passe avec le mode Debug : mêmes fléchettes, et des photos de chaque décision.
+        seq_no += 1;
+        let debug = seq_no % 2 == 0;
+        if debug {
+            let set = engine.on_message(&Message::new("thibsdarts/debug/set", "{\"on\": true}", 1, false), 0);
+            assert!(matches!(&set[..], [Out::Publish(m)] if m.topic == "thibsdarts/debug/state" && m.retain && m.payload == b"{\"on\": true, \"projector\": true}"));
+            assert!(engine.on_message(&Message::new("thibsdarts/debug/set", "{\"on\": false}", 1, true), 0).is_empty(), "réglage retenu ignoré");
+            assert!(matches!(&engine.on_message(&Message::new("thibsdarts/debug/mark", "x", 1, false), 0)[..], [Out::Mark(_)]));
+        }
+        let mut shots: Vec<Json> = Vec::new();
         loop {
             match l.peek().unwrap() {
                 "end" => {
@@ -597,7 +608,15 @@ fn suites_comme_python() {
                     .filter(|(i, _)| smalls[*i].is_some())
                     .map(|(i, d)| Input { label: NAMES[i], seq: id as u64, small: smalls[i].as_ref().unwrap(), size: (1280, 720), full: &mut **d })
                     .collect();
-                let outs = engine.step(&mut inputs, now, now_ms);
+                let mut outs = engine.step(&mut inputs, now, now_ms);
+                outs.retain(|o| match o {
+                    Out::Publish(m) if m.topic == "thibsdarts/debug/event" => {
+                        assert!(debug && m.qos == 0 && !m.retain);
+                        shots.push(Json::parse(std::str::from_utf8(&m.payload).unwrap()).unwrap());
+                        false
+                    }
+                    _ => true,
+                });
                 match (&ev, &outs[..]) {
                     (None, []) => {}
                     (Some(Event::Takeout), [Out::Publish(m)]) => {
@@ -646,6 +665,34 @@ fn suites_comme_python() {
             assert_eq!((det.darts() as f64, det.turn_over() as u8 as f64), (state[0], state[1]), "{what} : état");
             steps += 1;
         }
+        if debug {
+            // Chaque décision annoncée au hub a son dossier de photos, comme dans la version Python.
+            engine.debug.flush();
+            let text = |j: &Json, k: &str| match j.get(k) {
+                Some(Json::Str(s)) => s.clone(),
+                other => panic!("{k} : {other:?}"),
+            };
+            let kinds: Vec<String> = shots.iter().map(|s| text(s, "kind")).collect();
+            assert!(kinds.iter().filter(|k| *k == "flechette").count() >= sent && !shots.is_empty(), "captures : {kinds:?}");
+            for s in &shots {
+                let d = data.join("debug").join(text(s, "dir"));
+                assert!(text(s, "dir").ends_with(&format!("-{}", text(s, "kind"))) && text(s, "dir").len() > 20);
+                let info = Json::parse(&std::fs::read_to_string(d.join("info.json")).unwrap()).unwrap();
+                assert_eq!(text(&info, "text"), text(s, "text"));
+                assert_eq!(info.get("projector"), Some(&Json::Bool(true)));
+                for kind in ["avant", "apres", "diff"] {
+                    let jpg = std::fs::read(d.join(format!("bas-{kind}.jpg"))).unwrap_or_else(|_| panic!("{d:?} : bas-{kind}.jpg absent"));
+                    let f = dartjpeg::Frame::parse(&jpg).unwrap();
+                    assert_eq!((f.width(), f.height()), (1280, 720));
+                }
+                debug_shots += 1;
+            }
+            let dart = shots.iter().find(|s| text(s, "text").starts_with("fléchette ") && text(s, "text").contains("vue par")).expect("capture de la fléchette comptée");
+            let info = Json::parse(&std::fs::read_to_string(data.join("debug").join(text(dart, "dir")).join("info.json")).unwrap()).unwrap();
+            assert!(info.get("obs").and_then(|o| o.get("Bas")).and_then(|b| b.get("area")).is_some() && info.get("id").is_some(), "{info:?}");
+            // Le réglage survit à un redémarrage.
+            assert!(vision::debugmode::DebugMode::open(&data).on);
+        }
         // Les exemples d'apprentissage sont sur le disque, relisibles au prochain démarrage.
         assert_eq!(vision::learning::Learner::open(&data).examples.len(), sent);
         via_service += sent;
@@ -664,7 +711,8 @@ fn suites_comme_python() {
         assert!(!engine.playing && !engine.ready(1e6, t + 20_000));
     }
     assert!(via_service >= 10, "le service n'a envoyé que {via_service} fléchettes");
-    eprintln!("par le cœur du service : {via_service} fléchettes envoyées au hub, identiques");
+    eprintln!("par le cœur du service : {via_service} fléchettes envoyées au hub, identiques ; mode Debug : {debug_shots} décisions avec leurs photos");
+    assert!(debug_shots >= 5);
     eprintln!(
         "{steps} images : {darts} fléchettes et {takeouts} retraits aux mêmes moments (pire écart {worst:.5} mm), \
          image pleine résolution demandée {decoded} fois sur {}",

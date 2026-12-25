@@ -12,6 +12,7 @@
 //! - `board` : quel segment de la cible est touché ;
 //! - `learning` : les ajustements appris des corrections du joueur ;
 //! - `identity` : reconnaître chaque caméra à sa vue, quel que soit le port USB ;
+//! - `debugmode` : les photos de chaque décision, pour comprendre une erreur après coup ;
 //! - `http` : le petit serveur HTTP de la page de calibration et de l'aperçu ;
 //! - `mqtt` : le lien avec le hub ;
 //! - `png` : lecture et écriture des PNG gris (masques des traces, images de référence) ;
@@ -26,6 +27,7 @@ pub mod board;
 pub mod calib;
 pub mod calibrate;
 pub mod dart;
+pub mod debugmode;
 pub mod detector;
 pub mod fitline;
 pub mod fuse;

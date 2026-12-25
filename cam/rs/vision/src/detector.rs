@@ -136,6 +136,8 @@ struct Cam {
     /// Image pleine résolution de ce tour, si elle a été demandée.
     cur: Gray,
     cur_loaded: bool,
+    /// Le fond a été remplacé pendant ce pas : l'ancien est dans `before`.
+    rebased: bool,
     /// Fond d'avant le dernier changement de fond.
     before: Gray,
     /// Image d'avant la fléchette comptée en avance.
@@ -158,6 +160,8 @@ pub struct Detector {
     pub adjust: Option<Adjust>,
     /// Messages du dernier `step()` (pour le journal).
     pub logs: Vec<String>,
+    /// Nom de chaque caméra, pour le journal ("Bas"...). Sans nom : « caméra 0 ».
+    pub names: Vec<String>,
     cams: Vec<Cam>,
     darts: u32,
     calm_t: Option<f64>,
@@ -193,6 +197,7 @@ impl Detector {
             cfg,
             adjust: None,
             logs: Vec::new(),
+            names: Vec::new(),
             cams: Vec::new(),
             darts: 0,
             calm_t: None,
@@ -254,6 +259,17 @@ impl Detector {
         }
     }
 
+    fn name(&self, cam: usize) -> String {
+        self.names.get(cam).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| format!("caméra {cam}"))
+    }
+
+    /// Image d'avant et image du moment d'une caméra, si la dernière décision les a regardées
+    /// en pleine résolution (mode Debug).
+    pub fn decision_frames(&self, cam: usize) -> Option<(&Gray, &Gray)> {
+        let c = &self.cams[cam];
+        (c.cur_loaded && c.has_bg).then_some((if c.rebased { &c.before } else { &c.bg }, &c.cur))
+    }
+
     /// Oublie le fond d'une caméra (calibration refaite) : elle repart de sa prochaine image.
     pub fn forget(&mut self, cam: usize) {
         self.cams[cam].has_bg = false;
@@ -291,6 +307,7 @@ impl Detector {
         let mut is_new = vec![false; n];
         for i in 0..n {
             self.cams[i].cur_loaded = false;
+            self.cams[i].rebased = false;
             if f.smalls[i].is_none() {
                 // Caméra disparue : on l'oublie.
                 self.cams[i].has_bg = false;
@@ -413,7 +430,7 @@ impl Detector {
                     match_light(small(i), &self.cams[i].bg_small, &mut self.tmp);
                     let c2 = changed(small(i), &self.tmp, crate::DIFF_MIN);
                     if c2 < BIG_CHANGE {
-                        self.logs.push(format!("lumière recalée sur la caméra {i} ({c0:.3} -> {c2:.3})"));
+                        self.logs.push(format!("lumière recalée sur {} ({c0:.3} -> {c2:.3})", self.name(i)));
                         self.load(i, f);
                         let c = &mut self.cams[i];
                         match_light(&c.cur, &c.bg, &mut self.tmp2);
@@ -440,7 +457,7 @@ impl Detector {
             // Une vraie fléchette est vue par au moins 2 caméras qui concordent. Une seule caméra,
             // c'est presque toujours la lumière projetée (ombre de quelqu'un devant le projecteur,
             // reflet sur un logo imprimé) : on ne compte rien.
-            let cams: Vec<String> = obs.iter().map(|o| o.0.to_string()).collect();
+            let cams: Vec<String> = obs.iter().map(|o| self.name(o.0)).collect();
             let what = if obs.len() < 2 { "une seule caméra" } else { "caméras en désaccord" };
             self.logs.push(format!("tache ignorée ({what} : {})", cams.join(", ")));
             self.rebase(f, &present, now, self.darts == 0);
@@ -495,7 +512,7 @@ impl Detector {
         }
         self.rebase(f, &present, now, self.darts == 0 && obs.is_empty());
         if obs.is_empty() {
-            let parts: Vec<String> = present.iter().map(|&i| format!("caméra {i} {:.4}", change[i].unwrap())).collect();
+            let parts: Vec<String> = present.iter().map(|&i| format!("{} {:.4}", self.name(i), change[i].unwrap())).collect();
             self.logs.push(format!("changement sans fléchette ({})", parts.join(", ")));
             return None;
         }
@@ -699,6 +716,7 @@ impl Detector {
             self.load(i, f);
             let c = &mut self.cams[i];
             std::mem::swap(&mut c.bg, &mut c.before);
+            c.rebased = true;
             c.bg.clone_from(&c.cur);
             c.bg_small.clone_from(f.smalls[i].unwrap());
             if empty {

@@ -4,6 +4,7 @@
 //! apprentissage des corrections).
 
 use crate::board::{dart_at, segment_name};
+use crate::debugmode::{self, DebugMode, Shot};
 use crate::detector::{Config, Detector, Event, Frames, Throw};
 use crate::json::Json;
 use crate::learning::{ExObs, Learner, Model};
@@ -56,12 +57,17 @@ pub enum Out {
     Status,
     /// Demande du hub : "poweroff", "reboot", "update" ou "factory-reset".
     Power(String),
+    /// Mode Debug, bouton Signaler du hub : garder les images du moment de chaque caméra.
+    Mark(Json),
+    /// Mode Debug, vérité donnée sur le hub : à ranger avec les photos de la fléchette.
+    Truth(Json),
 }
 
 pub struct Engine {
     pub calibs: CalibStore,
     pub learner: Learner,
     pub detector: Detector,
+    pub debug: DebugMode,
     /// Partie en cours (dit par le hub).
     pub playing: bool,
     /// Fin du mode test (horloge du service, en secondes).
@@ -122,6 +128,7 @@ impl Engine {
             calibs: CalibStore::open(data_dir),
             learner: Learner::open(data_dir),
             detector: Detector::new(SLOTS, cfg),
+            debug: DebugMode::open(data_dir),
             playing: false,
             test_until: 0.0,
             light_until: 0,
@@ -187,6 +194,7 @@ impl Engine {
             i
         };
         self.seen[i] = None;
+        self.detector.names = self.slots.clone();
         self.refresh_model();
         Some(i)
     }
@@ -247,20 +255,30 @@ impl Engine {
             }
         };
         let ev = self.detector.step(Frames { smalls: &smalls, cals: &cals, full: &mut full }, now);
+        let present: Vec<usize> = placed.iter().flatten().copied().collect();
+        let mut outs = Vec::new();
         for m in &self.detector.logs {
             println!("{m}");
+            if self.debug.on {
+                // Mode Debug : chaque décision garde les photos de chaque caméra.
+                let frames: Vec<(String, Shot)> = present
+                    .iter()
+                    .filter_map(|&i| self.detector.decision_frames(i).map(|(a, b)| (self.slots[i].clone(), Shot::Pair(a.clone(), b.clone()))))
+                    .collect();
+                if !frames.is_empty() {
+                    outs.extend(self.debug.capture(m, frames, Vec::new(), None, now_ms).map(Out::Publish));
+                }
+            }
         }
         match ev {
-            None => Vec::new(),
+            None => {}
             Some(Event::Takeout) => {
                 self.event(vec![("type".into(), Json::Str("takeout".into()))], now_ms);
-                vec![Out::Publish(Message::new(TAKEOUT_TOPIC, format!("{{\"ts\": {now_ms}}}"), 1, false))]
+                outs.push(Out::Publish(Message::new(TAKEOUT_TOPIC, format!("{{\"ts\": {now_ms}}}"), 1, false)));
             }
-            Some(Event::Dart(t)) => {
-                let present: Vec<usize> = placed.iter().flatten().copied().collect();
-                self.on_dart(t, now_ms, &present)
-            }
+            Some(Event::Dart(t)) => outs.extend(self.on_dart(t, now_ms, &present)),
         }
+        outs
     }
 
     fn on_dart(&mut self, t: Throw, now_ms: i64, present: &[usize]) -> Vec<Out> {
@@ -304,10 +322,35 @@ impl Engine {
             })
             .collect();
         let trace = Box::new(Trace { id: id.clone(), ts: now_ms, x: t.x, y: t.y, segment: segment.clone(), raw: t.raw, cams: trace_cams });
-        vec![
-            Out::Publish(Message::new(DART_TOPIC, dart_message(&id, now_ms, n, m, Some([t.x, t.y]), "vision"), 1, false)),
-            Out::Dart { id, segment, throw: Box::new(t), cams, trace },
-        ]
+        let mut outs = vec![Out::Publish(Message::new(DART_TOPIC, dart_message(&id, now_ms, n, m, Some([t.x, t.y]), "vision"), 1, false))];
+        if self.debug.on {
+            let frames = trace.cams.iter().map(|c| (c.name.clone(), Shot::Pair(c.before.clone(), c.after.clone()))).collect();
+            let r4 = |v: f64| Json::Num(now_text(v, 4).parse().unwrap_or(v));
+            let seen = trace
+                .cams
+                .iter()
+                .filter_map(|c| {
+                    let d = &c.seen.as_ref()?.0;
+                    let e = vec![
+                        ("tip".to_string(), Json::Arr(vec![Json::Num(round1(d.tip[0])), Json::Num(round1(d.tip[1]))])),
+                        ("area".to_string(), Json::Num(d.area as f64)),
+                        ("length".to_string(), Json::Num(round1(d.length))),
+                    ];
+                    Some((c.name.clone(), Json::Obj(e)))
+                })
+                .collect();
+            let extra = vec![
+                ("id".to_string(), Json::Str(id.clone())),
+                ("delay_ms".to_string(), t.delay_ms.map_or(Json::Null, |d| Json::Num(d as f64))),
+                ("change".to_string(), Json::Obj(trace.cams.iter().map(|c| (c.name.clone(), r4(c.change))).collect())),
+                ("why".to_string(), Json::Obj(trace.cams.iter().filter_map(|c| Some((c.name.clone(), Json::Str(c.why.clone()?)))).collect())),
+                ("obs".to_string(), Json::Obj(seen)),
+            ];
+            let text = format!("fléchette {segment} ({:.1}, {:.1}) vue par {}", t.x, t.y, cams.join(", "));
+            outs.extend(self.debug.capture(&text, frames, extra, Some("flechette"), now_ms).map(Out::Publish));
+        }
+        outs.push(Out::Dart { id, segment, throw: Box::new(t), cams, trace });
+        outs
     }
 
     fn event(&mut self, mut e: Vec<(String, Json)>, now_ms: i64) {
@@ -352,6 +395,21 @@ impl Engine {
                 };
                 if !m.retain && ["poweroff", "reboot", "update", "factory-reset"].contains(&action.as_str()) {
                     return vec![Out::Power(action)];
+                }
+            }
+            debugmode::SET_TOPIC => {
+                if let Some(d) = body.filter(|b| b.obj().is_some() && !m.retain) {
+                    return vec![Out::Publish(self.debug.set(&d))];
+                }
+            }
+            debugmode::MARK_TOPIC => {
+                if !m.retain {
+                    return vec![Out::Mark(body.filter(|b| b.obj().is_some()).unwrap_or(Json::Obj(Vec::new())))];
+                }
+            }
+            debugmode::TRUTH_TOPIC => {
+                if let Some(d) = body.filter(|b| b.obj().is_some() && !m.retain && self.debug.on) {
+                    return vec![Out::Truth(d)];
                 }
             }
             _ => {}

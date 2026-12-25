@@ -99,6 +99,25 @@ fn check(got: &Result<Dart, Reject>, want: &[String], what: &str, t: &mut Tally)
     assert_eq!([d.bbox.0, d.bbox.1, d.bbox.2, d.bbox.3].map(|x| x as f64), [v[10], v[11], v[12], v[13]], "{what} : boîte");
 }
 
+/// Deux documents JSON identiques, aux arrondis près ; l'heure du dernier ajustement est ignorée.
+fn same_json(a: &vision::json::Json, b: &vision::json::Json, at: &str) {
+    use vision::json::Json;
+    match (a, b) {
+        (Json::Num(x), Json::Num(y)) => assert!((x - y).abs() < 1e-9 || at.ends_with(".ts"), "{at} : {x} au lieu de {y}"),
+        (Json::Arr(x), Json::Arr(y)) => {
+            assert_eq!(x.len(), y.len(), "{at} : longueur");
+            x.iter().zip(y).enumerate().for_each(|(i, (p, q))| same_json(p, q, &format!("{at}[{i}]")));
+        }
+        (Json::Obj(x), Json::Obj(y)) => {
+            assert_eq!(x.len(), y.len(), "{at} : clés {:?} / {:?}", x.iter().map(|e| &e.0).collect::<Vec<_>>(), y.iter().map(|e| &e.0).collect::<Vec<_>>());
+            for (k, q) in y {
+                same_json(a.get(k).unwrap_or_else(|| panic!("{at} : clé {k} absente")), q, &format!("{at}.{k}"));
+            }
+        }
+        _ => assert_eq!(a, b, "{at}"),
+    }
+}
+
 fn obs_of(cam: usize, d: &Dart) -> Obs {
     Obs { cam, tip: d.tip, dir: d.dir, weight: 1.0, length: d.length }
 }
@@ -130,6 +149,8 @@ fn comme_python() {
     // Calibrations : acceptées, refusées, pire écart (mm), pire écart d'erreur (px), pire écart d'angle (degrés).
     let mut calib = (0usize, 0usize, 0f64, 0f64, 0f64);
     let mut stores = 0;
+    // Segments comparés, corrections rejouées, modèles gardés.
+    let mut learn = (0usize, 0usize, 0usize);
     let (mut tally, mut fused, mut lines_n, mut flat_bad, mut flat_px, mut light_bad) = (Tally::default(), 0, 0, 0usize, 0usize, 0usize);
     let one_cam = |l: &mut Lines, finder: &mut Finder, tally: &mut Tally| {
         let name = l.next("cam")[0].clone();
@@ -299,6 +320,80 @@ fn comme_python() {
                 assert!(ok.success(), "le fichier réécrit par le Rust n'est plus lisible par Python");
                 stores += 1;
             }
+            "segments" => {
+                let std = vision::calibrate::Rings::default();
+                let house = vision::calibrate::Rings { double_in: 160.5, triple_out: 108.2, triple_in: 97.9 };
+                for _ in 0..kind[1].parse::<usize>().unwrap() {
+                    let s = l.next("seg").to_vec();
+                    let (x, y): (f64, f64) = (s[0].parse().unwrap(), s[1].parse().unwrap());
+                    for (rings, want) in [(&std, &s[2]), (&house, &s[3])] {
+                        let (n, m) = vision::board::dart_at(x, y, rings);
+                        let name = vision::board::segment_name(n, m);
+                        assert_eq!(&name, want, "segment en ({x}, {y})");
+                        assert_eq!(vision::board::parse_segment(&name), Some((n, if n == 0 { 0 } else { m })), "relecture de {name}");
+                    }
+                    learn.0 += 1;
+                }
+            }
+            "learning" => {
+                use vision::learning::{fuse_example, ExObs, Learner};
+                let seg = |x: f64, y: f64| {
+                    let (n, m) = vision::board::dart_at(x, y, &vision::calibrate::Rings::default());
+                    vision::board::segment_name(n, m)
+                };
+                let mine = dir.join("learn-rust");
+                std::fs::create_dir_all(&mine).unwrap();
+                let mut learner = Learner::open(&mine);
+                loop {
+                    match l.peek().unwrap() {
+                        "add" => {
+                            let a = l.next("add").to_vec();
+                            let (x, y): (f64, f64) = (a[1].parse().unwrap(), a[2].parse().unwrap());
+                            let obs: Vec<ExObs> = (0..a[3].parse::<usize>().unwrap())
+                                .map(|_| {
+                                    let o = l.next("obs").to_vec();
+                                    let v: Vec<f64> = o[1..].iter().map(|s| s.parse().unwrap()).collect();
+                                    ExObs { cam: o[0].replace('_', " "), tip: [v[0], v[1]], dir: (!v[2].is_nan()).then_some([v[2], v[3]]) }
+                                })
+                                .collect();
+                            // Le modèle du moment, appliqué aux mesures, donne la même position que Python.
+                            let p = fuse_example(&learner.model, &obs);
+                            assert!((p[0] - x).hypot(p[1] - y) < 1e-6, "fléchette {} : {p:?} au lieu de ({x}, {y})", a[0]);
+                            learner.add(&a[0], &obs, x, y, &seg(x, y), 0).unwrap();
+                        }
+                        "correct" => {
+                            let c = l.next("correct").to_vec();
+                            let (x, y): (f64, f64) = (c[2].parse().unwrap(), c[3].parse().unwrap());
+                            let r = learner.correct(&c[0], &c[1], (!x.is_nan()).then_some([x, y]), &seg, 0).unwrap().unwrap();
+                            let h = l.nums("hist");
+                            assert_eq!(
+                                (r.kept as u8 as f64, r.old_good as f64, r.new_good as f64, r.old_err, r.new_err, r.examples as f64),
+                                (h[0], h[1], h[2], h[3], h[4], h[5]),
+                                "ajustement après la correction de {}",
+                                c[0]
+                            );
+                            learn.1 += 1;
+                            learn.2 += r.kept as usize;
+                        }
+                        "cancel" => {
+                            let c = l.next("cancel").to_vec();
+                            assert!(learner.cancel(&c[0], &c[1]).unwrap());
+                        }
+                        _ => break,
+                    }
+                }
+                assert_eq!(learner.model.is_empty(), l.nums("done")[0] == 1.0);
+                // Mêmes faits par caméra, même modèle ; et les fichiers de Python relus donnent la même chose.
+                let want = vision::json::Json::parse(&std::fs::read_to_string(dir.join("stats.json")).unwrap()).unwrap();
+                same_json(&learner.stats(), &want, "stats");
+                same_json(&Learner::open(&mine).stats(), &want, "stats (fichiers Rust relus)");
+                same_json(&Learner::open(&dir.join("learn")).stats(), &want, "stats (fichiers Python relus)");
+                // Et les fichiers écrits par le Rust sont lisibles par la version Python.
+                let code = "import sys,json; sys.path.insert(0, sys.argv[2]); import learning; a=learning.Learner(sys.argv[1], None, None); b=json.load(open(sys.argv[3])); s=a.stats(); assert s['examples']==b['examples'] and s['corrected']==b['corrected'] and s['model']==b['model'], (s, b)";
+                let vision_py = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vision");
+                let out = Command::new(&py).args(["-c", code]).arg(&mine).arg(vision_py).arg(dir.join("stats.json")).output().unwrap();
+                assert!(out.status.success(), "fichiers Rust illisibles par Python : {}", String::from_utf8_lossy(&out.stderr));
+            }
             k => panic!("cas inconnu {k}"),
         }
     }
@@ -311,6 +406,8 @@ fn comme_python() {
         "{} calibrations identiques et {} refusées : pire écart {:.2e} mm sur la cible, {:.2e} px d'erreur, {:.2e} degré sur la direction de l'empennage",
         calib.0, calib.1, calib.2, calib.3, calib.4
     );
+    eprintln!("{} segments identiques, {} corrections rejouées avec le même verdict ({} modèles gardés), fichiers d'apprentissage lus dans les deux sens", learn.0, learn.1, learn.2);
+    assert!(learn.1 > 100 && learn.2 > 0, "apprentissage non testé");
     assert_eq!(stores, 1, "fichier calibration.json de la version Python non testé");
     eprintln!("calibration.json de la version Python relu tel quel : 3 caméras identiques (dont une ancienne à 5 points)");
     assert!(calib.2 < 1e-3 && calib.3 < 1e-3 && calib.4 < 0.01, "calibration différente de Python");

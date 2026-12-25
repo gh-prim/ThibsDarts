@@ -9,11 +9,14 @@
 //! - `plane` : retrait de ce qui est à plat sur la cible (ombres du vidéoprojecteur) ;
 //! - `store` : le fichier calibration.json de la version Python, relu tel quel ;
 //! - `fuse` : position de la pointe à partir de plusieurs caméras ;
+//! - `board` : quel segment de la cible est touché ;
+//! - `learning` : les ajustements appris des corrections du joueur ;
 //! - `light` : comparaisons qui ignorent un changement de lumière d'ensemble.
 
 // Les comparaisons niées (`!(x <= limite)`) sont voulues : une valeur non finie doit être refusée.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+pub mod board;
 pub mod calib;
 pub mod calibrate;
 pub mod dart;
@@ -21,6 +24,7 @@ pub mod detector;
 pub mod fitline;
 pub mod fuse;
 pub mod json;
+pub mod learning;
 pub mod light;
 pub mod linalg;
 pub mod plane;

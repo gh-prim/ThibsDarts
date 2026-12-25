@@ -406,4 +406,57 @@ for k in names:
     emit_cal(store.get(k))
     emit("rings", *[store.get(k).rings[r] for r in ("double_in", "triple_out", "triple_in")])
 emit("mean_rings", *[store.rings()[r] for r in ("double_in", "triple_out", "triple_in")])
+# 8. Segments de la cible et apprentissage des corrections (mêmes fichiers que le service).
+import learning  # noqa: E402
+from dartlink import dart_at, segment_name  # noqa: E402
+
+emit("case", "segments", 400)
+for _ in range(400):
+    x, y = rng.uniform(-190, 190, 2) if rng.rand() < 0.8 else rng.normal(0, 8, 2)
+    rg = {"double_in": 160.5, "triple_out": 108.2, "triple_in": 97.9}
+    emit("seg", float(x), float(y), segment_name(*dart_at(x, y)), segment_name(*dart_at(x, y, rg)))
+
+ldir = os.path.join(out_dir, "learn")
+os.makedirs(ldir, exist_ok=True)
+seg_of = lambda x, y: segment_name(*dart_at(x, y))  # noqa: E731
+learner = learning.Learner(ldir, detector.fuse, seg_of)
+bias = {"Bas": np.float64([5.0, 1.0]), "Haut gauche": np.float64([0.0, 0.0]), "Haut droite": np.float64([-1.0, 9.0])}
+noise = {"Bas": 1.0, "Haut gauche": 1.0, "Haut droite": 6.0}
+emit("case", "learning")
+ids = []
+for i in range(260):
+    truth = rng.uniform(-120, 120, 2)
+    obs = []
+    for k in names:
+        if rng.rand() < 0.1:
+            continue
+        ang = rng.uniform(0, 2 * np.pi)
+        d = np.float64([np.cos(ang), np.sin(ang)])
+        tip = truth + bias[k] + rng.normal(0, noise[k], 2) + d * rng.uniform(-20, 20)
+        obs.append({"cam": k, "tip": tip, "dir": None if rng.rand() < 0.05 else d, "length": 100.0})
+    if not obs:
+        continue
+    x, y = detector.fuse(obs, learner.model)
+    did = f"d{i}"
+    ids.append(did)
+    emit("add", did, float(x), float(y), len(obs))
+    for o in obs:
+        dd = o["dir"] if o["dir"] is not None else (float("nan"), float("nan"))
+        emit("obs", o["cam"].replace(" ", "_"), float(o["tip"][0]), float(o["tip"][1]), float(dd[0]), float(dd[1]))
+    learner.add(did, obs, float(x), float(y))
+    r = rng.rand()
+    if r < 0.55:
+        h = learner.correct(did, seg_of(*truth), float(truth[0]), float(truth[1]))
+        emit("correct", did, seg_of(*truth), float(truth[0]), float(truth[1]))
+        emit("hist", int(h["kept"]), h["old_good"], h["new_good"], h["old_err"], h["new_err"], h["examples"])
+    elif r < 0.62:
+        h = learner.correct(did, "T20")
+        emit("correct", did, "T20", float("nan"), float("nan"))
+        emit("hist", int(h["kept"]), h["old_good"], h["new_good"], h["old_err"], h["new_err"], h["examples"])
+    elif r < 0.68:
+        victim = ids[int(rng.randint(0, len(ids)))]
+        learner.cancel(victim, "fantome" if rng.rand() < 0.5 else "annulation")
+        emit("cancel", victim, learner.examples[[e["id"] for e in learner.examples].index(victim)]["cancelled"])
+emit("done", int(learner.model.empty))
+json.dump(learner.stats(), open(os.path.join(out_dir, "stats.json"), "w"), ensure_ascii=False)
 finish()

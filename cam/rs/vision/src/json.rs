@@ -55,6 +55,18 @@ impl Json {
         out
     }
 
+    /// Texte JSON sur une ligne.
+    pub fn compact(&self) -> String {
+        match self {
+            Json::Arr(v) => format!("[{}]", v.iter().map(Json::compact).collect::<Vec<_>>().join(", ")),
+            Json::Obj(v) => {
+                let parts: Vec<String> = v.iter().map(|(k, e)| format!("{}: {}", Json::Str(k.clone()).pretty(), e.compact())).collect();
+                format!("{{{}}}", parts.join(", "))
+            }
+            other => other.pretty(),
+        }
+    }
+
     fn write(&self, out: &mut String, depth: usize) {
         let pad = |out: &mut String, d: usize| out.push_str(&"  ".repeat(d));
         match self {

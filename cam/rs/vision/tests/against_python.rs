@@ -103,6 +103,9 @@ fn check(got: &Result<Dart, Reject>, want: &[String], what: &str, t: &mut Tally)
     assert_eq!(d.area as f64, v[8], "{what} : surface");
     assert!((d.length - v[9]).abs() < 0.01, "{what} : longueur {} / {}", d.length, v[9]);
     assert_eq!([d.bbox.0, d.bbox.1, d.bbox.2, d.bbox.3].map(|x| x as f64), [v[10], v[11], v[12], v[13]], "{what} : boîte");
+    assert_eq!(d.mask.len(), (d.bbox.2 * d.bbox.3) as usize, "{what} : taille du masque");
+    let sum: u64 = d.mask.iter().enumerate().filter(|(_, m)| **m > 0).map(|(i, _)| (i as u64 % 65521 + 1) * (i as u64 % 251 + 1)).sum();
+    assert_eq!(sum as f64, v[14], "{what} : masque de la tache");
 }
 
 /// Deux documents JSON identiques, aux arrondis près ; l'heure du dernier ajustement est ignorée.
@@ -155,6 +158,7 @@ fn comme_python() {
     // Calibrations : acceptées, refusées, pire écart (mm), pire écart d'erreur (px), pire écart d'angle (degrés).
     let mut calib = (0usize, 0usize, 0f64, 0f64, 0f64);
     let mut stores = 0;
+    let mut pngs: Vec<(String, usize)> = Vec::new();
     // Segments comparés, corrections rejouées, modèles gardés.
     let mut learn = (0usize, 0usize, 0usize);
     let (mut tally, mut fused, mut lines_n, mut flat_bad, mut flat_px, mut light_bad) = (Tally::default(), 0, 0, 0usize, 0usize, 0usize);
@@ -400,6 +404,25 @@ fn comme_python() {
                 let out = Command::new(&py).args(["-c", code]).arg(&mine).arg(vision_py).arg(dir.join("stats.json")).output().unwrap();
                 assert!(out.status.success(), "fichiers Rust illisibles par Python : {}", String::from_utf8_lossy(&out.stderr));
             }
+            "png" => {
+                while l.peek() == Some("png") {
+                    let name = l.next("png")[0].clone();
+                    let want = read_gray(&dir.join(format!("png/{name}.pgm")));
+                    // Fichier d'OpenCV relu par le Rust.
+                    let got = vision::png::read_gray(&std::fs::read(dir.join(format!("png/{name}.png"))).unwrap()).unwrap_or_else(|| panic!("{name}.png illisible"));
+                    assert_eq!((got.width, got.height), (want.width, want.height), "{name}.png : taille");
+                    let worst = got.data.iter().zip(&want.data).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
+                    assert!(worst <= if name == "couleur" { 1 } else { 0 }, "{name}.png : écart de {worst} niveaux");
+                    // Fichier du Rust relu par le Rust et par OpenCV.
+                    let mine = vision::png::write_gray(want.width, want.height, &want.data);
+                    assert_eq!(vision::png::read_gray(&mine).unwrap().data, want.data, "{name} : aller-retour");
+                    std::fs::write(dir.join(format!("png/{name}-rust.png")), &mine).unwrap();
+                    pngs.push((name, mine.len()));
+                }
+                let code = "import sys,cv2,numpy as np\nfor n in sys.argv[2:]:\n    a=cv2.imread(f'{sys.argv[1]}/{n}-rust.png',cv2.IMREAD_UNCHANGED); b=cv2.imread(f'{sys.argv[1]}/{n}.pgm',cv2.IMREAD_UNCHANGED)\n    assert a is not None and a.shape==b.shape and (a==b).all(), n";
+                let out = Command::new(&py).args(["-c", code]).arg(dir.join("png")).args(pngs.iter().map(|p| &p.0)).output().unwrap();
+                assert!(out.status.success(), "PNG du Rust illisibles par OpenCV : {}", String::from_utf8_lossy(&out.stderr));
+            }
             k => panic!("cas inconnu {k}"),
         }
     }
@@ -414,6 +437,8 @@ fn comme_python() {
     );
     eprintln!("{} segments identiques, {} corrections rejouées avec le même verdict ({} modèles gardés), fichiers d'apprentissage lus dans les deux sens", learn.0, learn.1, learn.2);
     assert!(learn.1 > 100 && learn.2 > 0, "apprentissage non testé");
+    eprintln!("{} PNG d'OpenCV relus à l'identique, et les nôtres relus par OpenCV (octets : {:?})", pngs.len(), pngs);
+    assert_eq!(pngs.len(), 6, "PNG non testés");
     assert_eq!(stores, 1, "fichier calibration.json de la version Python non testé");
     eprintln!("calibration.json de la version Python relu tel quel : 3 caméras identiques (dont une ancienne à 5 points)");
     assert!(calib.2 < 1e-3 && calib.3 < 1e-3 && calib.4 < 0.01, "calibration différente de Python");

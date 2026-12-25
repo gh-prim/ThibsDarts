@@ -21,6 +21,8 @@ pub struct Dart {
     pub length: f64,
     /// Boîte englobante de la tache : x, y, largeur, hauteur.
     pub bbox: (u32, u32, u32, u32),
+    /// Tache retenue, découpée à sa boîte englobante (0 ou 255, ligne par ligne) : pour la trace.
+    pub mask: Vec<u8>,
 }
 
 /// Pourquoi aucune fléchette n'a été retenue.
@@ -297,7 +299,12 @@ impl Finder {
             x1 = x1.max(s.x + s.width);
             y1 = y1.max(s.y + s.height);
         }
-        Ok(Dart { tip: tip_mm, dir, tip_img: tip, tail_img: tail, area: area as u32, length, bbox: (x0, y0, x1 - x0, y1 - y0) })
+        let (bw, bh) = ((x1 - x0) as usize, (y1 - y0) as usize);
+        let mut mask = vec![0u8; bw * bh];
+        for p in pts.iter() {
+            mask[(p[1] as usize - y0 as usize) * bw + (p[0] as usize - x0 as usize)] = 255;
+        }
+        Ok(Dart { tip: tip_mm, dir, tip_img: tip, tail_img: tail, area: area as u32, length, bbox: (x0, y0, x1 - x0, y1 - y0), mask })
     }
 }
 

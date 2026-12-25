@@ -50,7 +50,13 @@ def emit_result(key, o, why):
         return
     d = o["dir"] if o["dir"] is not None else (float("nan"), float("nan"))
     emit(key, "ok", *[float(v) for v in (*o["tip"], *d, *o["tip_img"], *o["tail_img"])], int(o["area"]),
-         float(o["length"]), *[int(v) for v in o["bbox"]])
+         float(o["length"]), *[int(v) for v in o["bbox"]], mask_sum(o["mask"]))
+
+
+def mask_sum(mask):
+    """Empreinte du masque : change si un seul pixel change de place."""
+    idx = np.flatnonzero(mask.ravel() > 0).astype(np.int64)
+    return int(((idx % 65521 + 1) * (idx % 251 + 1)).sum())
 
 
 def one_cam(name, bg, cur, cal):
@@ -459,4 +465,23 @@ for i in range(260):
         emit("cancel", victim, learner.examples[[e["id"] for e in learner.examples].index(victim)]["cancelled"])
 emit("done", int(learner.model.empty))
 json.dump(learner.stats(), open(os.path.join(out_dir, "stats.json"), "w"), ensure_ascii=False)
+# 9. PNG : des fichiers écrits par OpenCV (masque, image de référence, couleur) à relire par le Rust.
+pdir = os.path.join(out_dir, "png")
+os.makedirs(pdir, exist_ok=True)
+emit("case", "png")
+ref_img = cv2.resize(bgs[names[0]], (640, 360), interpolation=cv2.INTER_AREA)
+noise_img = rng.randint(0, 256, (37, 53)).astype(np.uint8)
+mask_img = np.zeros((90, 210), np.uint8)
+cv2.line(mask_img, (5, 80), (200, 10), 255, 7)
+smooth = cv2.GaussianBlur(rng.randint(0, 256, (120, 160)).astype(np.uint8), (0, 0), 6)
+for name, img in (("ref", ref_img), ("bruit", noise_img), ("masque", mask_img), ("lisse", smooth), ("un", np.uint8([[7]]))):
+    cv2.imwrite(os.path.join(pdir, name + ".png"), img)
+    save("png/" + name, img)
+    emit("png", name)
+color = cv2.cvtColor(smooth, cv2.COLOR_GRAY2BGR)
+color[:, :, 2] = 255 - color[:, :, 2]
+color[:, :, 0] //= 2
+cv2.imwrite(os.path.join(pdir, "couleur.png"), color)
+save("png/couleur", cv2.imread(os.path.join(pdir, "couleur.png"), cv2.IMREAD_GRAYSCALE))
+emit("png", "couleur")
 finish()

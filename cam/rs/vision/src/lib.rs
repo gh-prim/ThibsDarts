@@ -13,6 +13,7 @@
 //! - `learning` : les ajustements appris des corrections du joueur ;
 //! - `http` : le petit serveur HTTP de la page de calibration et de l'aperçu ;
 //! - `mqtt` : le lien avec le hub ;
+//! - `png` : lecture et écriture des PNG gris (masques des traces, images de référence) ;
 //! - `service` : le cœur du service (partie en cours, pauses du projecteur, messages au hub) ;
 //! - `light` : comparaisons qui ignorent un changement de lumière d'ensemble.
 
@@ -33,6 +34,7 @@ pub mod light;
 pub mod linalg;
 pub mod mqtt;
 pub mod plane;
+pub mod png;
 pub mod service;
 pub mod store;
 

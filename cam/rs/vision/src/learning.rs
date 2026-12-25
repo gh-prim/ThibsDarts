@@ -204,7 +204,9 @@ impl Model {
 
 /// Nouveau modèle à partir des exemples corrigés (avec vraie position).
 pub fn fit(examples: &[Example]) -> Model {
-    let mut per: Vec<((String, usize), Vec<[f64; 2]>)> = Vec::new();
+    // (caméra, zone) -> résidus
+    type Residuals = Vec<((String, usize), Vec<[f64; 2]>)>;
+    let mut per: Residuals = Vec::new();
     let mut lat: Vec<(String, Vec<f64>)> = Vec::new();
     for e in examples {
         let Some(t) = e.truth else { continue };

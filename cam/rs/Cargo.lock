@@ -12,3 +12,10 @@ dependencies = [
 [[package]]
 name = "dartjpeg"
 version = "0.1.0"
+
+[[package]]
+name = "vision"
+version = "0.1.0"
+dependencies = [
+ "dartimg",
+]

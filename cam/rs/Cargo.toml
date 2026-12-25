@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["dartjpeg", "dartimg"]
+members = ["dartjpeg", "dartimg", "vision"]
 
 [profile.release]
 opt-level = 3

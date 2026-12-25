@@ -1,0 +1,8 @@
+[package]
+name = "vision"
+version = "0.1.0"
+edition = "2021"
+description = "Détection des fléchettes ThibsDarts : une fléchette par caméra, puis croisement des caméras"
+
+[dependencies]
+dartimg = { path = "../dartimg" }

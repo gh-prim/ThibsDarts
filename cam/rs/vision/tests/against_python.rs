@@ -1,0 +1,314 @@
+//! La détection Rust comparée au détecteur Python (`cam/vision/detector.py`) sur les mêmes images.
+//! Il faut un Python avec `cv2` et `numpy` : `DARTIMG_PYTHON=/chemin/python cargo test`, sinon
+//! `python3`. Sans OpenCV, le test est sauté.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use vision::fitline::{fit_line_huber, FitScratch};
+use vision::light::{changed_light, match_light};
+use vision::plane::{on_plane, PlaneScratch};
+use vision::{fuse, pair_agrees, Calibration, Config, Dart, Detector, Event, Finder, Frames, Gray, Obs, Reject};
+
+fn python() -> Option<String> {
+    let py = std::env::var("DARTIMG_PYTHON").unwrap_or_else(|_| "python3".into());
+    let ok = Command::new(&py).args(["-c", "import cv2"]).output().map(|o| o.status.success()).unwrap_or(false);
+    if !ok {
+        eprintln!("pas de Python avec cv2 (DARTIMG_PYTHON) : test sauté");
+    }
+    ok.then_some(py)
+}
+
+fn read_gray(p: &Path) -> Gray {
+    let d = std::fs::read(p).unwrap_or_else(|e| panic!("{} : {e}", p.display()));
+    let (mut fields, mut i) = (Vec::new(), 0);
+    while fields.len() < 4 {
+        while d[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let s = i;
+        while !d[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        fields.push(std::str::from_utf8(&d[s..i]).unwrap().to_string());
+    }
+    let (w, h): (usize, usize) = (fields[1].parse().unwrap(), fields[2].parse().unwrap());
+    Gray { width: w, height: h, data: d[i + 1..i + 1 + w * h].to_vec() }
+}
+
+/// Lignes « clé valeurs... » de cases.txt, lues une à une.
+struct Lines {
+    all: Vec<Vec<String>>,
+    at: usize,
+}
+
+impl Lines {
+    fn next(&mut self, key: &str) -> &[String] {
+        let l = &self.all[self.at];
+        assert_eq!(l[0], key, "ligne {} : attendu {key}", self.at + 1);
+        self.at += 1;
+        &l[1..]
+    }
+    fn nums(&mut self, key: &str) -> Vec<f64> {
+        self.next(key).iter().map(|v| v.parse().unwrap()).collect()
+    }
+    fn peek(&self) -> Option<&str> {
+        self.all.get(self.at).map(|l| l[0].as_str())
+    }
+}
+
+fn read_cal(l: &mut Lines) -> Calibration {
+    let h = l.nums("H");
+    let p = l.nums("P");
+    let side = l.nums("side")[0];
+    let h3 = std::array::from_fn(|i| std::array::from_fn(|j| h[i * 3 + j]));
+    let proj = (p.len() == 12).then(|| std::array::from_fn(|i| std::array::from_fn(|j| p[i * 4 + j])));
+    Calibration::new(h3, proj, side).unwrap()
+}
+
+#[derive(Default)]
+struct Tally {
+    darts: usize,
+    rejects: usize,
+    worst_mm: f64,
+    worst_px: f64,
+}
+
+/// Compare une fléchette trouvée à la ligne attendue. Tolérances : 0,01 mm et 0,01 px.
+fn check(got: &Result<Dart, Reject>, want: &[String], what: &str, t: &mut Tally) {
+    if want[0] == "err" {
+        let reason = want[1].replace('_', " ");
+        match got {
+            Err(e) => assert_eq!(e.to_string(), reason, "{what}"),
+            Ok(d) => panic!("{what} : Python refuse ({reason}), Rust trouve {d:?}"),
+        }
+        t.rejects += 1;
+        return;
+    }
+    let v: Vec<f64> = want[1..].iter().map(|s| s.parse().unwrap()).collect();
+    let d = got.as_ref().unwrap_or_else(|e| panic!("{what} : Python trouve une fléchette, Rust refuse ({e})"));
+    let mm = (d.tip[0] - v[0]).hypot(d.tip[1] - v[1]);
+    let dir = d.dir.unwrap_or([f64::NAN; 2]);
+    let ddir = if v[2].is_nan() { if dir[0].is_nan() { 0.0 } else { 1.0 } } else { (dir[0] - v[2]).hypot(dir[1] - v[3]) };
+    let px = (d.tip_img[0] - v[4]).hypot(d.tip_img[1] - v[5]).max((d.tail_img[0] - v[6]).hypot(d.tail_img[1] - v[7]));
+    t.worst_mm = t.worst_mm.max(mm);
+    t.worst_px = t.worst_px.max(px);
+    t.darts += 1;
+    assert!(mm < 0.01 && px < 0.01 && ddir < 1e-4, "{what} : écart {mm:.4} mm, {px:.4} px, direction {ddir:.6}\n  Rust {d:?}\n  Python {v:?}");
+    assert_eq!(d.area as f64, v[8], "{what} : surface");
+    assert!((d.length - v[9]).abs() < 0.01, "{what} : longueur {} / {}", d.length, v[9]);
+    assert_eq!([d.bbox.0, d.bbox.1, d.bbox.2, d.bbox.3].map(|x| x as f64), [v[10], v[11], v[12], v[13]], "{what} : boîte");
+}
+
+fn obs_of(cam: usize, d: &Dart) -> Obs {
+    Obs { cam, tip: d.tip, dir: d.dir, weight: 1.0, length: d.length }
+}
+
+fn check_fuse(obs: &[Obs], want: &[String], what: &str) {
+    if want[0] == "none" {
+        assert!(obs.is_empty(), "{what}");
+        return;
+    }
+    let v: Vec<f64> = want.iter().map(|s| s.parse().unwrap()).collect();
+    assert_eq!(pair_agrees(obs), v[0] == 1.0, "{what} : accord entre caméras");
+    let x = fuse(obs);
+    let gap = (x[0] - v[1]).hypot(x[1] - v[2]);
+    assert!(gap < 0.01, "{what} : {x:?} au lieu de {:?} ({gap:.4} mm)", &v[1..]);
+}
+
+#[test]
+fn comme_python() {
+    let Some(py) = python() else { return };
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/reference.py");
+    let dir: PathBuf = std::env::temp_dir().join(format!("vision-ref-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = Command::new(&py).arg(&script).arg(&dir).arg("static").output().unwrap();
+    assert!(out.status.success(), "reference.py a échoué : {}", String::from_utf8_lossy(&out.stderr));
+    let text = std::fs::read_to_string(dir.join("cases.txt")).unwrap();
+    let mut l = Lines { all: text.lines().map(|s| s.split(' ').map(String::from).collect()).collect(), at: 0 };
+    let img = |name: &str| read_gray(&dir.join(format!("{name}.pgm")));
+    let mut finder = Finder::new();
+    let (mut tally, mut fused, mut lines_n, mut flat_bad, mut flat_px, mut light_bad) = (Tally::default(), 0, 0, 0usize, 0usize, 0usize);
+    let one_cam = |l: &mut Lines, finder: &mut Finder, tally: &mut Tally| {
+        let name = l.next("cam")[0].clone();
+        let cal = read_cal(l);
+        let (bg, cur) = (img(&format!("{name}_bg")), img(&format!("{name}_cur")));
+        let got = finder.find(&bg, &cur, &cal, None);
+        check(&got, l.next("plain"), &name, tally);
+        (name, cal, bg, cur, got)
+    };
+    while l.peek().is_some() {
+        let kind = l.next("case").to_vec();
+        match kind[0].as_str() {
+            "single" => {
+                let _ = one_cam(&mut l, &mut finder, &mut tally);
+            }
+            "multi" => {
+                let n: usize = kind[1].parse().unwrap();
+                let mut cams = Vec::new();
+                let (mut obs_plain, mut wants) = (Vec::new(), Vec::new());
+                for i in 0..n {
+                    let (name, cal, bg, cur, got) = one_cam(&mut l, &mut finder, &mut tally);
+                    if let Ok(d) = &got {
+                        obs_plain.push(obs_of(i, d));
+                    }
+                    let mask = finder.diff(&bg, &cur).clone();
+                    assert_eq!(mask.data, img(&format!("{name}_mask")).data, "{name} : masque de différence");
+                    wants.push(l.next("removed").to_vec());
+                    cams.push((name, cal, bg, cur, mask));
+                }
+                // Ombres à plat : presque pixel pour pixel (arrondis de l'inversion de matrice au bord des taches).
+                let refs: Vec<(&Gray, &Calibration)> = cams.iter().map(|c| (&c.4, &c.1)).collect();
+                let (mut flat, mut ps) = (Vec::new(), PlaneScratch::default());
+                on_plane(&refs, &mut flat, &mut ps);
+                let mut obs_rm = Vec::new();
+                for (i, (name, cal, bg, cur, _)) in cams.iter().enumerate() {
+                    let want = img(&format!("{name}_flat"));
+                    flat_bad += flat[i].data.iter().zip(&want.data).filter(|(a, b)| a != b).count();
+                    flat_px += want.data.iter().filter(|&&v| v != 0).count();
+                    // La fléchette est cherchée avec le masque d'ombre de Python : la comparaison ne dépend pas du nôtre.
+                    let got = finder.find(bg, cur, cal, Some(&want));
+                    check(&got, &wants[i], &format!("{name} sans ombre"), &mut tally);
+                    if let Ok(d) = &got {
+                        obs_rm.push(obs_of(i, d));
+                    }
+                    // Et avec le nôtre, le résultat doit rester le même à 0,5 mm près.
+                    if let (Ok(a), Ok(b)) = (&got, finder.find(bg, cur, cal, Some(&flat[i]))) {
+                        let gap = (a.tip[0] - b.tip[0]).hypot(a.tip[1] - b.tip[1]);
+                        assert!(gap < 0.5, "{name} : notre masque d'ombre déplace la pointe de {gap:.2} mm");
+                    }
+                }
+                check_fuse(&obs_plain, l.next("fuse_plain"), "croisement");
+                check_fuse(&obs_rm, l.next("fuse_removed"), "croisement sans ombre");
+                fused += 2;
+            }
+            "fuse" => {
+                let n: usize = kind[1].parse().unwrap();
+                let obs: Vec<Obs> = (0..n)
+                    .map(|i| {
+                        let v = l.nums("obs");
+                        Obs { cam: i, tip: [v[0], v[1]], dir: (!v[2].is_nan()).then_some([v[2], v[3]]), weight: v[4], length: v[5] }
+                    })
+                    .collect();
+                let at = l.at;
+                check_fuse(&obs, l.next("fused"), &format!("croisement ligne {at}"));
+                fused += 1;
+            }
+            "line" => {
+                let p = l.nums("pts");
+                let pts: Vec<[f32; 2]> = p.chunks(2).map(|c| [c[0] as f32, c[1] as f32]).collect();
+                let want = l.nums("line");
+                let got = fit_line_huber(&pts, &mut FitScratch::default());
+                for k in 0..4 {
+                    assert!((got[k] as f64 - want[k]).abs() < 1e-4, "droite ({} points) : {got:?} au lieu de {want:?}", pts.len());
+                }
+                lines_n += 1;
+            }
+            "light" => {
+                let i = &kind[1];
+                let (a, b) = (img(&format!("l{i}_a")), img(&format!("l{i}_b")));
+                let want = l.nums("changed_light");
+                let mut tmp = Gray::new();
+                assert_eq!(changed_light(&a, &b, 28, &mut tmp), want[0], "changed_light {i}");
+                assert_eq!(changed_light(&a, &b, 15, &mut tmp), want[1], "changed_light {i}, seuil 15");
+                match_light(&a, &b, &mut tmp);
+                let w = img(&format!("l{i}_match"));
+                // Moyennes calculées en double précision ici, en simple dans numpy : un niveau de gris d'écart au plus.
+                for (x, y) in tmp.data.iter().zip(&w.data) {
+                    assert!(x.abs_diff(*y) <= 1, "match_light {i} : {x} au lieu de {y}");
+                    light_bad += (x != y) as usize;
+                }
+            }
+            k => panic!("cas inconnu {k}"),
+        }
+    }
+    eprintln!(
+        "{} fléchettes identiques (pire écart {:.5} mm, {:.5} px), {} refus identiques, {fused} croisements, {lines_n} droites, \
+         ombres à plat : {flat_bad} pixels différents sur {flat_px} allumés, lumière : {light_bad} pixels à 1 niveau près",
+        tally.darts, tally.worst_mm, tally.worst_px, tally.rejects
+    );
+    assert!(flat_bad * 200 <= flat_px.max(1), "ombres à plat : trop de pixels différents");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// La machine à états des lancers, image par image : mêmes fléchettes, mêmes retraits, au même
+/// moment que la version Python, sur des suites d'images (lancers, vibration, main devant la cible,
+/// lumière qui change, fin de tour, caméra qui disparaît).
+#[test]
+fn suites_comme_python() {
+    let Some(py) = python() else { return };
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/reference.py");
+    let dir: PathBuf = std::env::temp_dir().join(format!("vision-seq-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = Command::new(&py).arg(&script).arg(&dir).arg("sequences").output().unwrap();
+    assert!(out.status.success(), "reference.py a échoué : {}", String::from_utf8_lossy(&out.stderr));
+    let text = std::fs::read_to_string(dir.join("cases.txt")).unwrap();
+    let mut l = Lines { all: text.lines().map(|s| s.split(' ').map(String::from).collect()).collect(), at: 0 };
+    let (mut steps, mut darts, mut takeouts, mut worst, mut decoded) = (0, 0, 0, 0f64, 0usize);
+    while l.peek().is_some() {
+        let cfg = l.nums("seq");
+        let cals: Vec<Calibration> = (0..3).map(|_| read_cal(&mut l)).collect();
+        let mut det = Detector::new(3, Config { calm_s: cfg[0], early: cfg[1] == 1.0, ..Config::default() });
+        loop {
+            match l.peek().unwrap() {
+                "end" => {
+                    l.next("end");
+                    break;
+                }
+                "end_turn" => {
+                    l.next("end_turn");
+                    det.end_turn();
+                    continue;
+                }
+                _ => {}
+            }
+            let st = l.next("step").to_vec();
+            let (id, now): (usize, f64) = (st[0].parse().unwrap(), st[1].parse().unwrap());
+            let fulls: Vec<Option<Gray>> =
+                (0..3).map(|i| (st[2].as_bytes()[i] == b'1').then(|| read_gray(&dir.join(format!("q{id}_{i}.pgm"))))).collect();
+            // Petite image comme la version Python : réduction par 4 puis flou.
+            let smalls: Vec<Option<Gray>> = fulls
+                .iter()
+                .map(|g| {
+                    g.as_ref().map(|g| {
+                        let (mut a, mut b) = (Gray::new(), Gray::new());
+                        dartimg::shrink4(g, &mut a);
+                        dartimg::blur5(&a, &mut b, &mut Vec::new());
+                        b
+                    })
+                })
+                .collect();
+            let small_refs: Vec<Option<&Gray>> = smalls.iter().map(|g| g.as_ref()).collect();
+            let cal_refs: Vec<Option<&Calibration>> = (0..3).map(|i| (st[3].as_bytes()[i] == b'1').then_some(&cals[i])).collect();
+            let mut full = |i: usize, out: &mut Gray| {
+                decoded += 1;
+                out.clone_from(fulls[i].as_ref().unwrap());
+            };
+            let ev = det.step(Frames { smalls: &small_refs, cals: &cal_refs, full: &mut full }, now);
+            let want = l.next("ev").to_vec();
+            let what = format!("image {id} (t = {now:.3} s), journal : {:?}", det.logs);
+            match (&ev, want[0].as_str()) {
+                (None, "none") => {}
+                (Some(Event::Takeout), "takeout") => takeouts += 1,
+                (Some(Event::Dart(t)), "dart") => {
+                    let v: Vec<f64> = want[1..].iter().map(|s| s.parse().unwrap()).collect();
+                    let gap = (t.x - v[0]).hypot(t.y - v[1]);
+                    worst = worst.max(gap);
+                    assert!(gap < 0.01, "{what} : fléchette à {gap:.4} mm de celle de Python");
+                    assert_eq!(t.delay_ms.unwrap_or(-1) as f64, v[2], "{what} : délai");
+                    assert_eq!(t.obs.len() as f64, v[3], "{what} : nombre de caméras");
+                    darts += 1;
+                }
+                _ => panic!("{what} : Rust {ev:?}, Python {want:?}"),
+            }
+            let state = l.nums("state");
+            assert_eq!((det.darts() as f64, det.turn_over() as u8 as f64), (state[0], state[1]), "{what} : état");
+            steps += 1;
+        }
+    }
+    eprintln!(
+        "{steps} images : {darts} fléchettes et {takeouts} retraits aux mêmes moments (pire écart {worst:.5} mm), \
+         image pleine résolution demandée {decoded} fois sur {}",
+        steps * 3
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

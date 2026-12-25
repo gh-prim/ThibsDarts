@@ -1,0 +1,359 @@
+"""Références du détecteur Python pour tests/against_python.rs. Usage : reference.py dossier [static|sequences]
+Fabrique des scènes synthétiques (celles de cam/vision/tests/test_detector.py), y fait tourner
+cam/vision/detector.py et écrit images, calibrations et résultats attendus dans le dossier."""
+import os
+import sys
+
+import cv2
+import numpy as np
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "vision", "tests"))
+try:
+    import paho.mqtt.client  # noqa: F401
+except ImportError:
+    # Le lien MQTT ne sert pas ici : un faux module suffit pour importer les scènes de test.
+    import types
+    pkg, mqtt, client = types.ModuleType("paho"), types.ModuleType("paho.mqtt"), types.ModuleType("paho.mqtt.client")
+    pkg.mqtt, mqtt.client = mqtt, client
+    sys.modules.update({"paho": pkg, "paho.mqtt": mqtt, "paho.mqtt.client": client})
+import test_detector as T  # noqa: E402
+
+detector = T.detector
+out_dir = sys.argv[1]
+lines = []
+
+
+def emit(key, *vals):
+    lines.append(" ".join([key] + [repr(float(v)) if isinstance(v, (float, np.floating)) else str(v) for v in vals]))
+
+
+def save(name, img):
+    cv2.imwrite(os.path.join(out_dir, name + ".pgm"), img)
+
+
+def emit_cal(cal):
+    emit("H", *[float(v) for v in cal.H.ravel()])
+    if cal.rvec is None:
+        emit("P")
+    else:
+        R, _ = cv2.Rodrigues(cal.rvec)
+        P = cal.K @ np.column_stack([R, cal.tvec.reshape(3)])
+        emit("P", *[float(v) for v in P.ravel()])
+    emit("side", 1.0 if cal.cam_pos is not None and cal.cam_pos[2] > 0 else -1.0)
+
+
+def emit_result(key, o, why):
+    if o is None:
+        emit(key, "err", (why[0] if why else "aucune tache").replace(" ", "_"))
+        return
+    d = o["dir"] if o["dir"] is not None else (float("nan"), float("nan"))
+    emit(key, "ok", *[float(v) for v in (*o["tip"], *d, *o["tip_img"], *o["tail_img"])], int(o["area"]),
+         float(o["length"]), *[int(v) for v in o["bbox"]])
+
+
+def one_cam(name, bg, cur, cal):
+    save(name + "_bg", bg)
+    save(name + "_cur", cur)
+    emit("cam", name)
+    emit_cal(cal)
+    why = []
+    emit_result("plain", detector.find_dart(bg, cur, cal, why), why)
+
+
+tex = T.board_texture()
+K = T.K
+mode = sys.argv[2] if len(sys.argv) > 2 else "static"
+
+
+def finish():
+    with open(os.path.join(out_dir, "cases.txt"), "w") as f:
+        f.write("\n".join(lines) + "\n")
+    sys.exit(0)
+
+
+def sequences():
+    """Suites d'images passées à Detector.step(), avec une horloge simulée."""
+    import math
+    import time
+    clock = [0.0]
+    time.monotonic = lambda: clock[0]
+    names = list(detector.PRESET_DIRS)
+    cams = {n: T.pose(d) for n, d in detector.PRESET_DIRS.items()}
+    dt = 1 / 30
+    count = [0]
+
+    def run(seed, calm_s, early, script):
+        np.random.seed(seed)
+        clock[0] = 0.0
+        detector.CALM_S, detector.EARLY = calm_s, early
+        cals = {n: T.calib_for(R, t) for n, (R, t) in cams.items()}
+        events = []
+        det = detector.Detector(lambda x, y, info: events.append(("dart", x, y, info)),
+                                lambda: events.append(("takeout",)), log=lambda m: None)
+        emit("seq", calm_s, int(early))
+        for n in names:
+            emit_cal(cals[n])
+        state = {"thrown": [], "light": 0, "absent": set(), "blank": False, "nocal": set()}
+
+        def step():
+            frames = {}
+            for i, n in enumerate(names):
+                if n in state["absent"]:
+                    continue
+                if state["blank"]:
+                    g = np.full((T.H, T.W), 128, np.uint8)
+                else:
+                    g = T.render(*cams[n], tex, state["thrown"])
+                    g = np.clip(g.astype(np.int16) + state["light"], 0, 255).astype(np.uint8)
+                frames[n] = g
+                save(f"q{count[0]}_{i}", g)
+            events.clear()
+            det.step(frames, {n: c for n, c in cals.items() if n not in state["nocal"]}, clock[0])
+            emit("step", count[0], clock[0], "".join("1" if n in frames else "0" for n in names),
+                 "".join("0" if n in state["nocal"] else "1" for n in names))
+            if not events:
+                emit("ev", "none")
+            for e in events:
+                if e[0] == "takeout":
+                    emit("ev", "takeout")
+                else:
+                    info = e[3]
+                    emit("ev", "dart", float(e[1]), float(e[2]),
+                         -1 if info["delay_ms"] is None else int(info["delay_ms"]), len(info["obs"]))
+            emit("state", det.darts, int(det.turn_over))
+            count[0] += 1
+            clock[0] += dt
+
+        script(state, step, det)
+        emit("end")
+
+    def steps(step, k):
+        for _ in range(k):
+            step()
+
+    def basic(state, step, det):
+        steps(step, 5)
+        for tgt in [(0, -103), (40, 60), (-120, 20)]:
+            state["thrown"].append(tgt)
+            steps(step, 9)
+        state["blank"] = True  # main devant
+        step()
+        state["blank"] = False
+        state["thrown"].clear()
+        steps(step, 9)
+
+    def light_and_turns(state, step, det):
+        steps(step, 5)
+        state["thrown"].append((30, -80))
+        steps(step, 9)
+        state["thrown"].clear()  # lampe allumée pendant qu'on retire
+        state["light"] = 25
+        steps(step, 9)
+        state["thrown"].append((-50, 40))
+        steps(step, 9)
+        det.end_turn()
+        emit("end_turn")
+        state["thrown"].append((60, 60))  # fléchette du joueur suivant
+        steps(step, 9)
+        det.end_turn()
+        emit("end_turn")
+        state["thrown"].clear()  # retrait après fin de tour
+        steps(step, 9)
+
+    def vibrating(state, step, det):
+        steps(step, 6)
+        tgt = (40, 60)
+        state["thrown"].append(tgt)
+        for i in range(30):
+            amp = 12 * math.exp(-i / 8) if i < 21 else 0
+            state["thrown"][-1] = (tgt[0], tgt[1], amp * (1 if i % 2 else -1), 0.0) if amp else tgt
+            step()
+
+    def second_before_calm(state, step, det):
+        steps(step, 6)
+        a, b = (40, 60), (40, 100)
+        state["thrown"].append(a)
+        for i in range(8):
+            amp = 12 * math.exp(-i / 8)
+            state["thrown"][-1] = (a[0], a[1], amp * (1 if i % 2 else -1), 0.0)
+            step()
+        state["thrown"][-1] = a
+        state["thrown"].append(b)
+        clock[0] += 2.0
+        steps(step, 10)
+
+    def slow_and_missing(state, step, det):
+        steps(step, 8)
+        state["thrown"].append((40, 60))
+        steps(step, 9)
+        state["thrown"].append((-120, 20))  # puis lent changement de lumière : pas de décision
+        step()
+        for _ in range(8):
+            state["light"] += 4
+            step()
+        steps(step, 8)
+        state["absent"].add("Bas")  # une caméra disparaît, une fléchette arrive, la caméra revient
+        steps(step, 3)
+        state["thrown"].append((60, -60))
+        steps(step, 8)
+        state["absent"].clear()
+        steps(step, 4)
+        state["nocal"].add("Haut gauche")  # une caméra sans calibration
+        state["thrown"].append((-30, -30))
+        steps(step, 8)
+        clock[0] += 6.0  # longue pause : le fond suit la lumière
+        state["light"] += 3
+        steps(step, 4)
+
+    run(1, 0.15, True, basic)
+    run(5, 0.0, True, light_and_turns)
+    run(3, 0.15, True, vibrating)
+    run(4, 0.15, True, second_before_calm)
+    run(6, 0.15, False, slow_and_missing)
+    finish()
+
+
+if mode == "sequences":
+    sequences()
+
+# 1. Une caméra : fût en pointillés + empennage rond + parasite ; bruit aligné ; empennage décalé.
+np.random.seed(3)
+n = 0
+for cname, d in detector.PRESET_DIRS.items():
+    R, t = T.pose(d)
+    cal = T.calib_for(R, t)
+    rvec, _ = cv2.Rodrigues(R)
+    for tgt in [(10, -60), (45, -25), (-80, 70), (0, 0), (150, 90)]:
+        bg = T.render(R, t, tex)
+        p, _ = cv2.projectPoints(np.float64([(*tgt, 0), (*tgt, -45), (*tgt, -70), (*tgt, -110)]), rvec, t, K, None)
+        p = p.reshape(-1, 2)
+        # a) fût en pointillés, empennage rond, parasite
+        cur = bg.copy()
+        for k in range(0, 10, 2):
+            a, b = p[0] + (p[2] - p[0]) * k / 10, p[0] + (p[2] - p[0]) * (k + 1) / 10
+            cv2.line(cur, tuple(np.int32(a)), tuple(np.int32(b)), T.shade(bg, a), 3)
+        cv2.circle(cur, tuple(np.int32((p[2] + p[3]) / 2)), 28, 255, -1)
+        cv2.rectangle(cur, (20, 20), (130, 140), 255, -1)
+        emit("case", "single")
+        one_cam(f"s{n}", bg, cur, cal)
+        n += 1
+        # b) bruit aligné au-delà de la pointe
+        cur = bg.copy()
+        cv2.line(cur, tuple(np.int32(p[0])), tuple(np.int32(p[2])), T.shade(bg, p[0]), 4)
+        cv2.line(cur, tuple(np.int32(p[2])), tuple(np.int32(p[3])), 255, 9)
+        u = (p[0] - p[3]) / np.linalg.norm(p[0] - p[3])
+        for k in range(1, 6):
+            q = p[0] + u * 90 * k
+            cv2.circle(cur, tuple(np.int32(q)), 4, T.shade(bg, q), -1)
+        emit("case", "single")
+        one_cam(f"s{n}", bg, cur, cal)
+        n += 1
+        # c) empennage décalé sur le côté
+        cur = bg.copy()
+        cv2.line(cur, tuple(np.int32(p[0])), tuple(np.int32(p[1])), T.shade(bg, p[0]), 5)
+        cv2.line(cur, tuple(np.int32(p[1])), tuple(np.int32(p[2])), 255, 4)
+        c = (p[2] + p[3]) / 2 + np.float64([22, 0])
+        cv2.ellipse(cur, tuple(np.int32(c)), (30, 22), 0, 0, 360, 255, -1)
+        emit("case", "single")
+        one_cam(f"s{n}", bg, cur, cal)
+        n += 1
+    # d) rien du tout, et une main (trop gros)
+    bg = T.render(R, t, tex)
+    emit("case", "single")
+    one_cam(f"s{n}", bg, T.render(R, t, tex), cal)
+    n += 1
+    cur = bg.copy()
+    cv2.rectangle(cur, (300, 100), (900, 600), 255, -1)
+    emit("case", "single")
+    one_cam(f"s{n}", bg, cur, cal)
+    n += 1
+
+# 2. Trois caméras, fléchette et son ombre à plat sur la cible (vidéoprojecteur).
+np.random.seed(7)
+cams = {name: T.pose(d) for name, d in detector.PRESET_DIRS.items()}
+cals = {name: T.calib_for(R, t) for name, (R, t) in cams.items()}
+names = list(cams)
+for m, (tgt, sh) in enumerate([((0, -103), (60, 25)), ((40, 60), (-50, 40)), ((-120, 20), (30, -70)),
+                              ((5, 5), (0, 0)), ((90, -90), (45, 45))]):
+    shadow = tex.copy()
+    if sh != (0, 0):
+        c = tex.shape[0] / 2
+        a, b = (np.float64(tgt) * T.S + c), ((np.float64(tgt) + sh) * T.S + c)
+        cv2.line(shadow, tuple(np.int32(a)), tuple(np.int32(b)), (0, 0, 0), int(7 * T.S))
+        cv2.circle(shadow, tuple(np.int32(b)), int(14 * T.S), (0, 0, 0), -1)
+    bgs = {k: T.render(R, t, tex) for k, (R, t) in cams.items()}
+    curs = {k: T.render(R, t, shadow, [tgt]) for k, (R, t) in cams.items()}
+    masks = {k: detector.diff_mask(bgs[k], curs[k]) for k in names}
+    flat = detector.on_plane(masks, cals)
+    emit("case", "multi", len(names))
+    obs_plain, obs_rm = [], []
+    for k in names:
+        tag = f"m{m}_{names.index(k)}"
+        one_cam(tag, bgs[k], curs[k], cals[k])
+        if lines[-1].split()[1] == "ok":
+            obs_plain.append(dict(detector.find_dart(bgs[k], curs[k], cals[k]), cam=k))
+        save(tag + "_mask", masks[k])
+        save(tag + "_flat", flat[k])
+        why = []
+        o = detector.find_dart(bgs[k], curs[k], cals[k], why, remove=flat[k])
+        emit_result("removed", o, why)
+        if o is not None:
+            obs_rm.append(dict(o, cam=k))
+    for key, obs in (("fuse_plain", obs_plain), ("fuse_removed", obs_rm)):
+        if obs:
+            x = detector.fuse(obs)
+            emit(key, int(detector._pair_agrees(obs)), float(x[0]), float(x[1]))
+        else:
+            emit(key, "none")
+
+# 3. Croisement des caméras sur des observations au hasard (accords, désaccords, caméra aberrante).
+rng = np.random.RandomState(11)
+for _ in range(300):
+    k = rng.randint(1, 4)
+    truth = rng.uniform(-150, 150, 2)
+    emit("case", "fuse", k)
+    obs = []
+    for i in range(k):
+        mode = rng.randint(0, 5)
+        tip = truth + rng.normal(0, 3, 2) if mode else rng.uniform(-250, 250, 2)
+        ang = rng.uniform(0, 2 * np.pi)
+        d = np.float64([np.cos(ang), np.sin(ang)])
+        if mode in (1, 2):  # pointe mal vue en profondeur, droite juste
+            tip = truth + d * rng.uniform(-60, 60) + rng.normal(0, 2, 2)
+        o = {"cam": i, "tip": tip, "dir": None if rng.randint(0, 8) == 0 else d,
+             "length": float(rng.uniform(20, 300)), "weight": float(rng.choice([1.0, 1.0, 0.5, 2.0]))}
+        obs.append(o)
+        dd = o["dir"] if o["dir"] is not None else (float("nan"), float("nan"))
+        emit("obs", float(tip[0]), float(tip[1]), float(dd[0]), float(dd[1]), o["weight"], o["length"])
+    x = detector.fuse(obs)
+    emit("fused", int(detector._pair_agrees(obs)), float(x[0]), float(x[1]))
+
+# 4. Droite robuste seule.
+for i in range(40):
+    cnt = int(rng.choice([1, 2, 3, 7, 12, 60, 400, 3000]))
+    ang = rng.uniform(0, np.pi)
+    ts = rng.uniform(-80, 80, cnt)
+    pts = np.column_stack([300 + ts * np.cos(ang), 200 + ts * np.sin(ang)]) + rng.normal(0, 1.5, (cnt, 2))
+    far = rng.rand(cnt) < 0.15
+    pts[far] += rng.uniform(-40, 40, (int(far.sum()), 2))
+    pts = np.float32(np.round(pts)) if i % 2 else np.float32(pts)
+    line = cv2.fitLine(pts, cv2.DIST_HUBER, 0, 0.01, 0.01).ravel()
+    emit("case", "line", cnt)
+    emit("pts", *[float(v) for v in pts.ravel()])
+    emit("line", *[float(v) for v in line])
+
+# 5. Lumière.
+for i in range(6):
+    a = detector.small_gray(T.render(*cams[names[i % 3]], tex))
+    gain, shift = [(1.0, 0.0), (1.2, 10.0), (0.8, -20.0), (1.5, 30.0), (0.5, 40.0), (2.0, -60.0)][i]
+    b = np.clip(a.astype(np.float32) * gain + shift + rng.normal(0, 2, a.shape), 0, 255).astype(np.uint8)
+    if i % 2:
+        cv2.line(b, (100, 60), (140, 120), 255, 3)
+    save(f"l{i}_a", a)
+    save(f"l{i}_b", b)
+    save(f"l{i}_match", detector.match_light(a, b))
+    emit("case", "light", i)
+    emit("changed_light", float(detector.changed_light(a, b)), float(detector.changed_light(a, b, 15)))
+
+finish()

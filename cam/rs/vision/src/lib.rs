@@ -1,0 +1,37 @@
+//! vision : la détection des fléchettes, portée de `cam/vision/detector.py`.
+//!
+//! Chaque module reprend une partie du détecteur Python et donne les mêmes résultats sur les
+//! mêmes images (voir `tests/against_python.rs`) :
+//! - `calib` : passage image <-> cible (mm) d'une caméra calibrée ;
+//! - `fitline` : droite robuste par un nuage de points (`cv2.fitLine`, DIST_HUBER) ;
+//! - `dart` : la fléchette vue par une caméra, entre l'image de fond et l'image du moment ;
+//! - `plane` : retrait de ce qui est à plat sur la cible (ombres du vidéoprojecteur) ;
+//! - `fuse` : position de la pointe à partir de plusieurs caméras ;
+//! - `light` : comparaisons qui ignorent un changement de lumière d'ensemble.
+
+// Les comparaisons niées (`!(x <= limite)`) sont voulues : une valeur non finie doit être refusée.
+#![allow(clippy::neg_cmp_op_on_partial_ord)]
+
+pub mod calib;
+pub mod dart;
+pub mod detector;
+pub mod fitline;
+pub mod fuse;
+pub mod light;
+pub mod plane;
+
+pub use calib::Calibration;
+pub use dart::{Dart, Finder, Reject};
+pub use dartimg::Gray;
+pub use detector::{Config, Detector, Event, Frames, Throw};
+pub use fuse::{fuse, pair_agrees, Obs};
+
+/// Écart de gris pour dire qu'un pixel a changé.
+pub const DIFF_MIN: u8 = 28;
+/// Taille mini d'une fléchette, en pixels pleine résolution.
+pub const DART_MIN_AREA: u32 = 120;
+pub const DART_MAX_AREA: u32 = 40000;
+/// Trou maxi (px) entre deux morceaux d'une même fléchette, le long de son axe.
+pub const PIECE_GAP: f64 = 60.0;
+/// Au-delà (mm), la tache n'est ni sur la cible ni sur le surround.
+pub const BOARD_LIMIT: f64 = 300.0;

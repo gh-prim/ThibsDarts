@@ -1,0 +1,36 @@
+# Service cameras en Rust (cam/rs) : compile et essaye sur une machine arm64, comme le Pi 4.
+# Le programme compile est garde 14 jours (artefact dartos-vision-pi4) pour l'essayer sur un Pi.
+name: Cam Rust
+
+on:
+  pull_request:
+    paths: ["cam/rs/**", "cam/projector/**", "cam/vision/calib.html", ".github/workflows/cam-rust.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - name: Essais
+        working-directory: cam/rs
+        run: cargo test --release --locked
+      - name: Clippy
+        working-directory: cam/rs
+        run: cargo clippy --release --locked --all-targets -- -D warnings
+      - name: Programme pour le Pi 4
+        working-directory: cam/rs
+        env:
+          RUSTFLAGS: -C target-cpu=cortex-a72
+        run: |
+          cargo build --release --locked -p vision --target-dir target/pi4
+          file target/pi4/release/dartos-vision
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dartos-vision-pi4
+          path: cam/rs/target/pi4/release/dartos-vision
+          retention-days: 14

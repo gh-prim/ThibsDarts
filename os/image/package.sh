@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fabrique le paquet de mise a jour d'un Pi : thibsdarts-<role>-<tag>.tar.gz
-# Contenu : VERSION + hub/ (bundle flutter-pi) ou cam/ (Python) + system/ (le systeme du Pi :
+# Contenu : VERSION + hub/ (bundle flutter-pi) ou cam/ (Python, et cam/bin/dartos-vision en Rust) + system/ (le systeme du Pi :
 # fichiers, paquets, services, config.txt, migrations ; applique par system/apply, voir os/README.md).
 # Usage : os/image/package.sh hub|cam <tag> <dossier de sortie>
 # Pour hub, compiler avant : flutterpi_tool build --arch=arm64 --cpu=pi4 --release (dans hub/)
@@ -19,8 +19,16 @@ hub)
   cp -a "$BUNDLE" "$STAGE/hub"
   ;;
 cam)
-  cp -a "$ROOT/cam" "$STAGE/cam"
-  find "$STAGE/cam" \( -name __pycache__ -o -name captures \) -prune -exec rm -rf {} +
+  # Le code Rust (cam/rs) ne part pas dans le paquet, seulement son programme compile pour le Pi :
+  # cargo build --release dans cam/rs, sur une machine arm64 (fait par release.yml).
+  tar -C "$ROOT" --exclude=cam/rs --exclude=__pycache__ --exclude=captures -cf - cam | tar -C "$STAGE" -xf -
+  BIN="$ROOT/cam/rs/target/release/dartos-vision"
+  if [ -x "$BIN" ]; then
+    mkdir -p "$STAGE/cam/bin"
+    cp "$BIN" "$STAGE/cam/bin/dartos-vision"
+  else
+    echo "dartos-vision absent ($BIN) : paquet sans la version Rust" >&2
+  fi
   ;;
 *) echo "role inconnu : $ROLE" >&2; exit 1 ;;
 esac

@@ -86,7 +86,11 @@ def start_ap():
     nmcli("con", "delete", AP_CON)
     nmcli("con", "add", "type", "wifi", "ifname", IFACE, "con-name", AP_CON, "autoconnect", "no",
           "ssid", ssid, "802-11-wireless.mode", "ap", "802-11-wireless.band", "bg",
-          "ipv4.method", "shared", "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", PAIR_KEY)
+          "ipv4.method", "shared", "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", PAIR_KEY,
+          # WPA2/CCMP seul : sans ça, le Pi 5 (brcmfmac, Debian 13) annonce un réseau WPA1/TKIP
+          # auquel le Pi 4 n'arrive pas à s'associer (ASSOC-REJECT, "Secrets were required").
+          "wifi-sec.proto", "rsn", "wifi-sec.pairwise", "ccmp", "wifi-sec.group", "ccmp",
+          "wifi-sec.pmf", "1")
     code, _, err = nmcli("con", "up", AP_CON)
     if code == 0:
         log("point d'accès ouvert :", ssid)

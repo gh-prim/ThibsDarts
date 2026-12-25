@@ -452,7 +452,7 @@ impl Detector {
             // comptée, ailleurs qu'elle. Sans ce contrôle, le nouveau fond l'avalait sans la compter.
             let o = to_obs(&obs);
             let other = (!o.is_empty() && pair_agrees(&o)).then(|| dist(fuse(&o), pos));
-            if gap.map_or(true, |g| g < SETTLE_MM) && other.map_or(true, |g| g < SETTLE_MM) {
+            if gap.is_none_or(|g| g < SETTLE_MM) && other.is_none_or(|g| g < SETTLE_MM) {
                 self.logs.push(match gap {
                     Some(g) => format!("fléchette au calme : {g:.1} mm de la position comptée"),
                     None => "fléchette au calme : pas revue".into(),

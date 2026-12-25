@@ -127,6 +127,8 @@ fn comme_python() {
     let mut l = Lines { all: text.lines().map(|s| s.split(' ').map(String::from).collect()).collect(), at: 0 };
     let img = |name: &str| read_gray(&dir.join(format!("{name}.pgm")));
     let mut finder = Finder::new();
+    // Calibrations : acceptées, refusées, pire écart (mm), pire écart d'erreur (px), pire écart d'angle (degrés).
+    let mut calib = (0usize, 0usize, 0f64, 0f64, 0f64);
     let (mut tally, mut fused, mut lines_n, mut flat_bad, mut flat_px, mut light_bad) = (Tally::default(), 0, 0, 0usize, 0usize, 0usize);
     let one_cam = |l: &mut Lines, finder: &mut Finder, tally: &mut Tally| {
         let name = l.next("cam")[0].clone();
@@ -218,6 +220,46 @@ fn comme_python() {
                     light_bad += (x != y) as usize;
                 }
             }
+            "calib" => {
+                let p = l.nums("points");
+                let pts: Vec<[f64; 2]> = p.chunks(2).map(|c| [c[0], c[1]]).collect();
+                let got = vision::calibrate::Calibrated::new(&pts, (1280, 720));
+                if l.peek() == Some("refused") {
+                    let why = l.next("refused")[0].replace('_', " ");
+                    let e = got.err().unwrap_or_else(|| panic!("calibration acceptée, refusée par Python ({why})"));
+                    // Le nom de la bande n'est pas écrit pareil : on compare le début du message.
+                    assert_eq!(e.to_string().split(' ').next(), why.split(' ').next(), "refus de calibration");
+                    calib.1 += 1;
+                    continue;
+                }
+                l.next("accepted");
+                let want = read_cal(&mut l);
+                let c = got.unwrap_or_else(|e| panic!("calibration refusée ({e}), acceptée par Python"));
+                let rings = l.nums("rings");
+                for (a, b) in [c.rings.double_in, c.rings.triple_out, c.rings.triple_in].iter().zip(&rings) {
+                    calib.2 = calib.2.max((a - b).abs());
+                }
+                calib.3 = calib.3.max((c.error() - l.nums("error")[0]).abs());
+                // Même passage image -> cible partout dans l'image.
+                for y in (0..=720).step_by(90) {
+                    for x in (0..=1280).step_by(160) {
+                        let (a, b) = (c.cal.to_board([x as f64, y as f64]), want.to_board([x as f64, y as f64]));
+                        // Loin de la cible (horizon de la caméra), les mm n'ont plus de sens.
+                        if a[0].hypot(a[1]) < 400.0 {
+                            calib.2 = calib.2.max((a[0] - b[0]).hypot(a[1] - b[1]));
+                        }
+                    }
+                }
+                assert_eq!(c.cal.side, want.side, "côté de la caméra");
+                let nd = l.nums("normal");
+                for (k, q) in [[640.0, 360.0], [200.0, 150.0], [1000.0, 500.0], [640.0, 700.0], [50.0, 360.0]].iter().enumerate() {
+                    let d = c.cal.normal_dir(*q);
+                    let cross = (d[0] * nd[2 * k + 1] - d[1] * nd[2 * k]).abs();
+                    assert!(d[0] * nd[2 * k] + d[1] * nd[2 * k + 1] > 0.0, "direction de l'empennage à l'envers");
+                    calib.4 = calib.4.max(cross.asin().to_degrees());
+                }
+                calib.0 += 1;
+            }
             k => panic!("cas inconnu {k}"),
         }
     }
@@ -226,6 +268,11 @@ fn comme_python() {
          ombres à plat : {flat_bad} pixels différents sur {flat_px} allumés, lumière : {light_bad} pixels à 1 niveau près",
         tally.darts, tally.worst_mm, tally.worst_px, tally.rejects
     );
+    eprintln!(
+        "{} calibrations identiques et {} refusées : pire écart {:.2e} mm sur la cible, {:.2e} px d'erreur, {:.2e} degré sur la direction de l'empennage",
+        calib.0, calib.1, calib.2, calib.3, calib.4
+    );
+    assert!(calib.2 < 1e-3 && calib.3 < 1e-3 && calib.4 < 0.01, "calibration différente de Python");
     assert!(flat_bad * 200 <= flat_px.max(1), "ombres à plat : trop de pixels différents");
     let _ = std::fs::remove_dir_all(&dir);
 }

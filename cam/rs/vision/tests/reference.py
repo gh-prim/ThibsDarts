@@ -356,4 +356,30 @@ for i in range(6):
     emit("case", "light", i)
     emit("changed_light", float(detector.changed_light(a, b)), float(detector.changed_light(a, b, 15)))
 
+# 6. Calibration à partir des points cliqués (17 ou 5 points, caméras et clics variés).
+for i in range(60):
+    ang = rng.uniform(0, 2 * np.pi)
+    R, t = T.pose((np.cos(ang), np.sin(ang)), dist=rng.uniform(220, 420), height=-rng.uniform(50, 160))
+    rvec, _ = cv2.Rodrigues(R)
+    rings = {"double_in": 162.0 + rng.uniform(-3, 3), "triple_out": 107.0 + rng.uniform(-3, 3),
+             "triple_in": 99.0 + rng.uniform(-3, 3)}
+    if i % 15 == 14:
+        rings["triple_in"] = 60.0  # bande mal placée : calibration refusée
+    spec = detector.CALIB_SPEC if i % 3 else detector.LEGACY_SPEC
+    board = [detector.spec_point(k, a, rings) for k, a in spec]
+    pts, _ = cv2.projectPoints(np.float64([(x, y, 0) for x, y in board]), rvec, t, K, None)
+    pts = pts.reshape(-1, 2) + rng.normal(0, rng.choice([0.0, 0.5, 2.0]), (len(board), 2))
+    emit("case", "calib", len(pts))
+    emit("points", *[float(v) for v in pts.ravel()])
+    try:
+        cal = detector.Calibration(pts, (T.W, T.H))
+    except ValueError as e:
+        emit("refused", str(e).replace(" ", "_"))
+        continue
+    emit("accepted")
+    emit_cal(cal)
+    emit("rings", cal.rings["double_in"], cal.rings["triple_out"], cal.rings["triple_in"])
+    emit("error", cal.error())
+    probes = [(640.0, 360.0), (200.0, 150.0), (1000.0, 500.0), (640.0, 700.0), (50.0, 360.0)]
+    emit("normal", *[float(v) for q in probes for v in cal.normal_dir(q)])
 finish()

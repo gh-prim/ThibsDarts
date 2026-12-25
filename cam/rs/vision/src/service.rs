@@ -221,7 +221,8 @@ impl Engine {
     pub fn step(&mut self, inputs: &mut [Input], now: f64, now_ms: i64) -> Vec<Out> {
         let mut smalls: Vec<Option<&Gray>> = vec![None; SLOTS];
         let mut cals: Vec<Option<&Calibration>> = vec![None; SLOTS];
-        let mut fulls: Vec<Option<&mut dyn FnMut(&mut Gray)>> = (0..SLOTS).map(|_| None).collect();
+        type Full<'f> = Option<&'f mut dyn FnMut(&mut Gray)>;
+        let mut fulls: Vec<Full> = (0..SLOTS).map(|_| None).collect();
         let mut fresh = false;
         let mut placed = Vec::new();
         for inp in inputs.iter() {

@@ -497,8 +497,8 @@ fn suites_comme_python() {
                 let now_ms = (now * 1000.0) as i64 + 1_700_000_000_000;
                 assert!(engine.ready(now, now_ms));
                 let fulls = &fulls;
-                let mut decoders: Vec<Box<dyn FnMut(&mut Gray)>> =
-                    (0..3).map(|i| Box::new(move |out: &mut Gray| out.clone_from(fulls[i].as_ref().unwrap())) as Box<dyn FnMut(&mut Gray)>).collect();
+                type Decode<'d> = Box<dyn FnMut(&mut Gray) + 'd>;
+                let mut decoders: Vec<Decode> = (0..3).map(|i| Box::new(move |out: &mut Gray| out.clone_from(fulls[i].as_ref().unwrap())) as Decode).collect();
                 let mut inputs: Vec<Input> = decoders
                     .iter_mut()
                     .enumerate()

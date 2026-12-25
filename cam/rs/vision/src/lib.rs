@@ -11,6 +11,7 @@
 //! - `fuse` : position de la pointe à partir de plusieurs caméras ;
 //! - `board` : quel segment de la cible est touché ;
 //! - `learning` : les ajustements appris des corrections du joueur ;
+//! - `http` : le petit serveur HTTP de la page de calibration et de l'aperçu ;
 //! - `mqtt` : le lien avec le hub ;
 //! - `service` : le cœur du service (partie en cours, pauses du projecteur, messages au hub) ;
 //! - `light` : comparaisons qui ignorent un changement de lumière d'ensemble.
@@ -25,6 +26,7 @@ pub mod dart;
 pub mod detector;
 pub mod fitline;
 pub mod fuse;
+pub mod http;
 pub mod json;
 pub mod learning;
 pub mod light;

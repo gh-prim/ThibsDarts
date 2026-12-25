@@ -55,7 +55,9 @@ DRY_POWER = os.environ.get("DARTOS_DRY_POWER") == "1"
 PRESET_NAMES = ["Bas", "Haut gauche", "Haut droite"]
 # Cadence de la détection (les caméras donnent 30 images/s). L'immobilité est jugée sur une durée
 # (VISION_CALM_MS, voir detector.py), donc changer la cadence ne change pas sa fiabilité.
-DETECT_FPS = float(os.environ.get("VISION_DETECT_FPS", "30"))
+# 15 par défaut : à 30, un Pi 4 sature (3 caméras + Chromium du vidéoprojecteur), les images
+# s'empilent et le score arrive 4 à 5 s après l'impact.
+DETECT_FPS = float(os.environ.get("VISION_DETECT_FPS", "15"))
 # Mode test de la page /calib : détection active sans partie, pendant 10 min.
 TEST_DURATION = 600
 

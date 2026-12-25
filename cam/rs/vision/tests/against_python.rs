@@ -129,6 +129,7 @@ fn comme_python() {
     let mut finder = Finder::new();
     // Calibrations : acceptées, refusées, pire écart (mm), pire écart d'erreur (px), pire écart d'angle (degrés).
     let mut calib = (0usize, 0usize, 0f64, 0f64, 0f64);
+    let mut stores = 0;
     let (mut tally, mut fused, mut lines_n, mut flat_bad, mut flat_px, mut light_bad) = (Tally::default(), 0, 0, 0usize, 0usize, 0usize);
     let one_cam = |l: &mut Lines, finder: &mut Finder, tally: &mut Tally| {
         let name = l.next("cam")[0].clone();
@@ -260,6 +261,44 @@ fn comme_python() {
                 }
                 calib.0 += 1;
             }
+            "store" => {
+                // Le fichier écrit par la version Python, relu tel quel : mêmes calibrations.
+                let mut store = vision::store::CalibStore::open(&dir.join("store"));
+                assert_eq!(store.cals.len(), 3, "calibrations relues (l'entrée abîmée est ignorée)");
+                let check_store = |store: &vision::store::CalibStore, l: &mut Lines, what: &str| {
+                    for _ in 0..3 {
+                        let name = l.next("name")[0].replace('_', " ");
+                        let want = read_cal(l);
+                        let rings = l.nums("rings");
+                        let c = store.get(&name).unwrap_or_else(|| panic!("{what} : pas de calibration pour {name}"));
+                        for y in (0..=720).step_by(90) {
+                            for x in (0..=1280).step_by(160) {
+                                let (a, b) = (c.cal.to_board([x as f64, y as f64]), want.to_board([x as f64, y as f64]));
+                                assert!(a[0].hypot(a[1]) > 400.0 || (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-3, "{what}, {name} : passage image -> cible différent");
+                            }
+                        }
+                        assert_eq!(c.cal.side, want.side, "{what}, {name}");
+                        for (a, b) in [c.rings.double_in, c.rings.triple_out, c.rings.triple_in].iter().zip(&rings) {
+                            assert!((a - b).abs() < 1e-3, "{what}, {name} : bandes");
+                        }
+                    }
+                    let m = l.nums("mean_rings");
+                    let r = store.rings();
+                    assert!((r.double_in - m[0]).abs() < 1e-3 && (r.triple_out - m[1]).abs() < 1e-3 && (r.triple_in - m[2]).abs() < 1e-3, "{what} : bandes moyennes");
+                };
+                let at = l.at;
+                check_store(&store, &mut l, "fichier Python");
+                // Réécrit par le Rust puis relu : toujours pareil, et toujours lisible par Python.
+                let first = store.cals[0].clone();
+                store.set(&first.0, Some(first.1)).unwrap();
+                let again = vision::store::CalibStore::open(&dir.join("store"));
+                l.at = at;
+                check_store(&again, &mut l, "fichier réécrit par le Rust");
+                let code = "import json,sys; d=json.load(open(sys.argv[1])); assert len(d)==3 and all(len(c['points']) in (5,17) and len(c['size'])==2 and len(c['rings'])==3 for c in d.values())";
+                let ok = Command::new(&py).args(["-c", code]).arg(dir.join("store/calibration.json")).status().unwrap();
+                assert!(ok.success(), "le fichier réécrit par le Rust n'est plus lisible par Python");
+                stores += 1;
+            }
             k => panic!("cas inconnu {k}"),
         }
     }
@@ -272,6 +311,8 @@ fn comme_python() {
         "{} calibrations identiques et {} refusées : pire écart {:.2e} mm sur la cible, {:.2e} px d'erreur, {:.2e} degré sur la direction de l'empennage",
         calib.0, calib.1, calib.2, calib.3, calib.4
     );
+    assert_eq!(stores, 1, "fichier calibration.json de la version Python non testé");
+    eprintln!("calibration.json de la version Python relu tel quel : 3 caméras identiques (dont une ancienne à 5 points)");
     assert!(calib.2 < 1e-3 && calib.3 < 1e-3 && calib.4 < 0.01, "calibration différente de Python");
     assert!(flat_bad * 200 <= flat_px.max(1), "ombres à plat : trop de pixels différents");
     let _ = std::fs::remove_dir_all(&dir);

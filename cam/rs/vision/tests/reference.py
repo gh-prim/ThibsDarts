@@ -1,6 +1,7 @@
 """Références du détecteur Python pour tests/against_python.rs. Usage : reference.py dossier [static|sequences]
 Fabrique des scènes synthétiques (celles de cam/vision/tests/test_detector.py), y fait tourner
 cam/vision/detector.py et écrit images, calibrations et résultats attendus dans le dossier."""
+import json
 import os
 import sys
 
@@ -382,4 +383,27 @@ for i in range(60):
     emit("error", cal.error())
     probes = [(640.0, 360.0), (200.0, 150.0), (1000.0, 500.0), (640.0, 700.0), (50.0, 360.0)]
     emit("normal", *[float(v) for q in probes for v in cal.normal_dir(q)])
+# 7. Le fichier calibration.json écrit par la version Python (CalibStore), relu par le Rust.
+os.makedirs(os.path.join(out_dir, "store"), exist_ok=True)
+store = detector.CalibStore(os.path.join(out_dir, "store"))
+np.random.seed(21)
+emit("case", "store", len(names) + 1)
+for k in names:
+    R, t = cams[k]
+    rvec, _ = cv2.Rodrigues(R)
+    rings = {"double_in": 160.5, "triple_out": 108.2, "triple_in": 97.9}
+    spec = detector.CALIB_SPEC if k != "Bas" else detector.LEGACY_SPEC  # une ancienne calibration à 5 points
+    board = [detector.spec_point(key, a, rings) for key, a in spec]
+    pts, _ = cv2.projectPoints(np.float64([(x, y, 0) for x, y in board]), rvec, t, K, None)
+    store.set(k, detector.Calibration(pts.reshape(-1, 2) + np.random.normal(0, 0.7, (len(board), 2)), (T.W, T.H)))
+# Relu comme au démarrage du service, avec en plus une entrée abîmée (ignorée) dans le fichier.
+raw = json.load(open(store.file))
+raw["Cassée"] = {"points": [[1, 2], [3, 4]], "size": [1280, 720]}
+json.dump(raw, open(store.file, "w"), ensure_ascii=False, indent=2)
+store = detector.CalibStore(os.path.join(out_dir, "store"))
+for k in names:
+    emit("name", k.replace(" ", "_"))
+    emit_cal(store.get(k))
+    emit("rings", *[store.get(k).rings[r] for r in ("double_in", "triple_out", "triple_in")])
+emit("mean_rings", *[store.rings()[r] for r in ("double_in", "triple_out", "triple_in")])
 finish()

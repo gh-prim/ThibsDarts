@@ -7,6 +7,7 @@
 //! - `fitline` : droite robuste par un nuage de points (`cv2.fitLine`, DIST_HUBER) ;
 //! - `dart` : la fléchette vue par une caméra, entre l'image de fond et l'image du moment ;
 //! - `plane` : retrait de ce qui est à plat sur la cible (ombres du vidéoprojecteur) ;
+//! - `store` : le fichier calibration.json de la version Python, relu tel quel ;
 //! - `fuse` : position de la pointe à partir de plusieurs caméras ;
 //! - `light` : comparaisons qui ignorent un changement de lumière d'ensemble.
 
@@ -19,9 +20,11 @@ pub mod dart;
 pub mod detector;
 pub mod fitline;
 pub mod fuse;
+pub mod json;
 pub mod light;
 pub mod linalg;
 pub mod plane;
+pub mod store;
 
 pub use calib::Calibration;
 pub use dart::{Dart, Finder, Reject};

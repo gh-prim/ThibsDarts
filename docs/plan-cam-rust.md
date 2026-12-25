@@ -159,6 +159,14 @@ Dépendances externes, peu nombreuses : `v4l`, `rumqttc`, `tiny_http`, `serde`, 
 
 Restent en Python, sans impact CPU : `pairing/pair.py` et `simulator/`.
 
+## 7 bis. Rien à refaire au passage en Rust
+
+Exigence de Gauthier : la calibration déjà faite avec la version actuelle reste valable, sans recalibrer.
+
+- Le Rust lit les mêmes fichiers de `/data/thibsdarts`, dans le même format : `calibration.json` (caméras), `projector.json` (projecteur), le nom de chaque caméra, `adjustments.json` et `examples.jsonl` (apprentissage).
+- `calibration.json` ne contient que les points cliqués : le Rust refait le même calcul et retrouve la même calibration (testé contre Python à 0,00002 mm près, anciennes calibrations à 5 points comprises).
+- Un retour à la version Python reste possible : le fichier réécrit par le Rust reste lisible par Python.
+
 ## 8. Garantir la justesse : le rejeu
 
 Sans rejeu, on ne peut pas affirmer « pas d'erreur ».

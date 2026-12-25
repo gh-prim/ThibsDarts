@@ -14,9 +14,11 @@
 //! Les résultats sont identiques à ceux de libjpeg-turbo (`djpeg -grayscale`, DCT entière),
 //! voir `tests/against_djpeg.rs`.
 
+mod encode;
 mod huffman;
 mod idct;
 
+pub use encode::{encode_gray, encode_rgb};
 use huffman::{Bits, Table};
 
 /// Erreur de lecture d'un JPEG.

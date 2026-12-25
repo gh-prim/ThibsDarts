@@ -258,3 +258,61 @@ fn entrees_invalides() {
     let prog = encode(64, 48, 52, &["-progressive"], "prog");
     assert!(matches!(Frame::parse(&prog), Err(dartjpeg::Error::Unsupported(_))));
 }
+
+fn psnr(a: &[u8], b: &[u8]) -> f64 {
+    let mse: f64 = a.iter().zip(b).map(|(x, y)| (*x as f64 - *y as f64).powi(2)).sum::<f64>() / a.len() as f64;
+    10.0 * (255.0f64 * 255.0 / mse.max(1e-9)).log10()
+}
+
+/// L'encodeur : ce qu'il écrit est relu par libjpeg-turbo et par notre décodeur, à l'identique,
+/// avec la même fidélité et le même poids que cjpeg à qualité égale.
+#[test]
+fn encodeur() {
+    if !have_tools() {
+        return;
+    }
+    for (w, h, q) in [(1280usize, 720usize, 90u8), (333, 211, 70), (640, 360, 88), (8, 8, 50), (17, 1, 100)] {
+        let rgb = scene(w, h, 7);
+        let gray: Vec<u8> = rgb.chunks_exact(3).map(|p| p[0]).collect();
+        let tag = format!("enc-{w}x{h}-{q}");
+        let mut jpg = Vec::new();
+        dartjpeg::encode_gray(&gray, w, h, q, &mut jpg);
+        let theirs = reference(&jpg, "1/1", &tag);
+        let mut ours = Gray::new();
+        Frame::parse(&jpg).unwrap().luma_full(&mut ours).unwrap();
+        assert_same(&ours, &theirs, &format!("{tag} relu par les deux décodeurs"));
+        // Même image passée par cjpeg, à la même qualité.
+        let pgm = tmp(&format!("{tag}.pgm"));
+        let mut data = format!("P5\n{w} {h}\n255\n").into_bytes();
+        data.extend(&gray);
+        std::fs::write(&pgm, data).unwrap();
+        let cj = tmp(&format!("{tag}-cjpeg.jpg"));
+        assert!(Command::new("cjpeg").args(["-quality", &q.to_string(), "-outfile"]).arg(&cj).arg(&pgm).status().unwrap().success());
+        let cj = std::fs::read(&cj).unwrap();
+        let cj_px = reference(&cj, "1/1", &format!("{tag}-cjpeg"));
+        let (mine, lib) = (psnr(&theirs.data, &gray), psnr(&cj_px.data, &gray));
+        eprintln!("{tag} : {} octets et {mine:.2} dB, cjpeg {} octets et {lib:.2} dB", jpg.len(), cj.len());
+        assert!(mine > lib - 0.3, "{tag} : {mine:.2} dB contre {lib:.2} dB pour cjpeg");
+        if w * h > 10_000 {
+            // Mêmes tables de la norme que cjpeg : même poids, à l'arrondi de la transformée près.
+            let ratio = jpg.len() as f64 / cj.len() as f64;
+            assert!((0.97..1.03).contains(&ratio), "{tag} : poids {ratio:.3} fois celui de cjpeg");
+        }
+        // Couleur : relue par djpeg, aussi fidèle que cjpeg à la même qualité (couleur en pleine résolution).
+        let mut cjpg = Vec::new();
+        dartjpeg::encode_rgb(&rgb, w, h, q, &mut cjpg);
+        let decode = |jpg: &[u8], name: &str| {
+            let src = tmp(&format!("{tag}-{name}.jpg"));
+            std::fs::write(&src, jpg).unwrap();
+            let ppm = tmp(&format!("{tag}-{name}.ppm"));
+            assert!(Command::new("djpeg").args(["-dct", "int", "-pnm", "-outfile"]).arg(&ppm).arg(&src).status().unwrap().success());
+            let d = std::fs::read(&ppm).unwrap();
+            assert!(d.starts_with(b"P6"), "{tag} : djpeg doit rendre de la couleur");
+            d[d.len() - w * h * 3..].to_vec()
+        };
+        let lib_jpg = encode(w, h, 7, &["-quality", &q.to_string(), "-sample", "1x1"], &format!("{tag}-lib"));
+        let (mine, lib) = (psnr(&decode(&cjpg, "rgb"), &rgb), psnr(&decode(&lib_jpg, "librgb"), &rgb));
+        eprintln!("{tag} couleur : {} octets et {mine:.2} dB, cjpeg {} octets et {lib:.2} dB", cjpg.len(), lib_jpg.len());
+        assert!(mine > lib - 0.3, "{tag} couleur : {mine:.2} dB contre {lib:.2} dB pour cjpeg");
+    }
+}

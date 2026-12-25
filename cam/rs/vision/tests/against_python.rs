@@ -10,6 +10,7 @@ use vision::calibrate::Calibrated;
 use vision::json::Json;
 use vision::mqtt::Message;
 use vision::plane::{on_plane, PlaneScratch};
+use vision::traces::{Trace, TraceCam, TraceStore};
 use vision::service::{Engine, Input, Out, CMD_TOPIC, DART_TOPIC, LIGHT_TOPIC, STATE_TOPIC, TAKEOUT_TOPIC, TURN_TOPIC};
 use vision::{fuse, pair_agrees, Calibration, Config, Dart, Detector, Event, Finder, Frames, Gray, Obs, Reject};
 
@@ -158,6 +159,7 @@ fn comme_python() {
     // Calibrations : acceptées, refusées, pire écart (mm), pire écart d'erreur (px), pire écart d'angle (degrés).
     let mut calib = (0usize, 0usize, 0f64, 0f64, 0f64);
     let mut stores = 0;
+    let mut traces_ok = 0;
     let mut pngs: Vec<(String, usize)> = Vec::new();
     // Segments comparés, corrections rejouées, modèles gardés.
     let mut learn = (0usize, 0usize, 0usize);
@@ -180,11 +182,13 @@ fn comme_python() {
                 let n: usize = kind[1].parse().unwrap();
                 let mut cams = Vec::new();
                 let (mut obs_plain, mut wants) = (Vec::new(), Vec::new());
+                let mut plain: Vec<Option<Dart>> = Vec::new();
                 for i in 0..n {
                     let (name, cal, bg, cur, got) = one_cam(&mut l, &mut finder, &mut tally);
                     if let Ok(d) = &got {
                         obs_plain.push(obs_of(i, d));
                     }
+                    plain.push(got.ok());
                     let mask = finder.diff(&bg, &cur).clone();
                     assert_eq!(mask.data, img(&format!("{name}_mask")).data, "{name} : masque de différence");
                     wants.push(l.next("removed").to_vec());
@@ -214,6 +218,67 @@ fn comme_python() {
                 check_fuse(&obs_plain, l.next("fuse_plain"), "croisement");
                 check_fuse(&obs_rm, l.next("fuse_removed"), "croisement sans ombre");
                 fused += 2;
+                if l.peek() == Some("trace") {
+                    let t = l.next("trace").to_vec();
+                    let (id, x, y): (&str, f64, f64) = (&t[0], t[1].parse().unwrap(), t[2].parse().unwrap());
+                    let seg = |x: f64, y: f64| {
+                        let (n, m) = vision::board::dart_at(x, y, &Default::default());
+                        vision::board::segment_name(n, m)
+                    };
+                    let trace_cams = cams
+                        .iter()
+                        .zip(&plain)
+                        .enumerate()
+                        .map(|(i, (c, d))| TraceCam {
+                            name: NAMES[i].into(),
+                            before: c.2.clone(),
+                            after: c.3.clone(),
+                            change: 0.0123 * (i + 1) as f64,
+                            why: (i == 2).then(|| "tache trop petite".to_string()),
+                            seen: (i < 2).then(|| (d.clone().unwrap(), seg(d.as_ref().unwrap().tip[0], d.as_ref().unwrap().tip[1]))),
+                        })
+                        .collect();
+                    let trace = Trace { id: id.into(), ts: 1, x, y, segment: seg(x, y), raw: [x + 1.26, y - 0.74], cams: trace_cams };
+                    let data = dir.join("data-rust");
+                    let store = TraceStore::open(&data).unwrap();
+                    store.write_now(&trace).unwrap();
+                    let theirs = TraceStore::open(&dir.join("data-py")).unwrap();
+                    // Même trace.json, et la trace de Python se relit telle quelle.
+                    same_json(&store.get(id).unwrap(), &theirs.get(id).unwrap(), "trace");
+                    same_json(&store.list(), &theirs.list(), "liste des traces");
+                    assert!(store.get("../../etc").is_none() && store.get("0f8fad5b").is_none());
+                    // Mêmes fichiers : masques identiques, images fidèles.
+                    let mut names: Vec<String> = std::fs::read_dir(theirs.path(id).unwrap()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+                    let mut mine: Vec<String> = std::fs::read_dir(store.path(id).unwrap()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+                    names.sort();
+                    mine.sort();
+                    assert_eq!(mine, names, "fichiers de la trace");
+                    for n in names.iter().filter(|n| n.ends_with(".png")) {
+                        let read = |s: &TraceStore| vision::png::read_gray(&std::fs::read(s.path(id).unwrap().join(n)).unwrap()).unwrap();
+                        assert_eq!(read(&store).data, read(&theirs).data, "{n}");
+                    }
+                    // Images aussi fidèles que celles écrites par OpenCV à la même qualité.
+                    let loss = |s: &TraceStore| {
+                        let jpg = std::fs::read(s.path(id).unwrap().join("haut-gauche-apres.jpg")).unwrap();
+                        let mut back = dartjpeg::Gray::new();
+                        dartjpeg::Frame::parse(&jpg).unwrap().luma_full(&mut back).unwrap();
+                        back.data.iter().zip(&cams[1].3.data).map(|(a, b)| (*a as f64 - *b as f64).powi(2)).sum::<f64>() / back.data.len() as f64
+                    };
+                    let (ours, cv) = (loss(&store), loss(&theirs));
+                    assert!(ours < cv * 1.05, "image de la trace : erreur {ours:.2}, OpenCV {cv:.2}");
+                    // Coup fantôme : même ligne que Python, trace copiée à part.
+                    let ghost = store.keep_ghost(id, &[("game".to_string(), Json::Str("501".into()))], 2).unwrap();
+                    let theirs_line = std::fs::read_to_string(dir.join("data-py/fantomes.jsonl")).unwrap();
+                    same_json(&ghost, &Json::parse(theirs_line.trim()).unwrap(), "fantome");
+                    assert_eq!(std::fs::read_to_string(data.join("fantomes.jsonl")).unwrap().trim(), ghost.compact());
+                    assert!(data.join("fantomes").join(id).join("fantome.json").is_file() && data.join("fantomes").join(id).join("bas-avant.jpg").is_file());
+                    // Et la version Python relit la trace écrite par le Rust, jusqu'à l'image avec ses repères.
+                    let code = "import sys; sys.path.insert(0, sys.argv[2]); import traces\ns = traces.TraceStore(sys.argv[1], None); t = s.get(sys.argv[3])\nassert t and t['cams']['Bas']['seen'] and not t['cams']['Haut droite']['seen'], t\nassert s.list()[0]['id'] == sys.argv[3]\nfor c in t['cams']:\n    assert s.image(sys.argv[3], c, None), c";
+                    let vision_py = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vision");
+                    let out = Command::new(&py).args(["-c", code]).arg(&data).arg(vision_py).arg(id).output().unwrap();
+                    assert!(out.status.success(), "trace du Rust illisible par Python : {}", String::from_utf8_lossy(&out.stderr));
+                    traces_ok += 1;
+                }
             }
             "fuse" => {
                 let n: usize = kind[1].parse().unwrap();
@@ -439,6 +504,8 @@ fn comme_python() {
     assert!(learn.1 > 100 && learn.2 > 0, "apprentissage non testé");
     eprintln!("{} PNG d'OpenCV relus à l'identique, et les nôtres relus par OpenCV (octets : {:?})", pngs.len(), pngs);
     assert_eq!(pngs.len(), 6, "PNG non testés");
+    assert_eq!(traces_ok, 1, "trace non testée");
+    eprintln!("trace d'une fléchette : mêmes fichiers et même contenu que Python, relue dans les deux sens, coup fantôme compris");
     assert_eq!(stores, 1, "fichier calibration.json de la version Python non testé");
     eprintln!("calibration.json de la version Python relu tel quel : 3 caméras identiques (dont une ancienne à 5 points)");
     assert!(calib.2 < 1e-3 && calib.3 < 1e-3 && calib.4 < 0.01, "calibration différente de Python");

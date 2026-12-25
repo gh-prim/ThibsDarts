@@ -313,6 +313,21 @@ for m, (tgt, sh) in enumerate([((0, -103), (60, 25)), ((40, 60), (-50, 40)), ((-
             emit(key, int(detector._pair_agrees(obs)), float(x[0]), float(x[1]))
         else:
             emit(key, "none")
+    if m == 0:
+        # Trace de cette fléchette, écrite par la version Python : deux caméras l'ont vue, pas la troisième.
+        import traces  # noqa: E402
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(traces.__file__)), "..", "simulator"))
+        import dartlink  # noqa: E402
+        store = traces.TraceStore(os.path.join(out_dir, "data-py"), lambda x, y: dartlink.segment_name(*dartlink.dart_at(x, y)))
+        assert len(obs_plain) == 3
+        seen = obs_plain[:-1]
+        x = detector.fuse(seen)
+        tid = "0f8fad5b-d9cb-469f-a165-70867728950e"
+        store._write(tid, {"obs": seen, "frames": {k: (bgs[k], curs[k]) for k in names},
+                           "change": {k: 0.0123 * (i + 1) for i, k in enumerate(names)}, "why": {names[-1]: "tache trop petite"},
+                           "x": float(x[0]), "y": float(x[1]), "raw": (float(x[0]) + 1.26, float(x[1]) - 0.74)})
+        store.keep_ghost(tid, {"game": "501"})
+        emit("trace", tid, float(x[0]), float(x[1]))
 
 # 3. Croisement des caméras sur des observations au hasard (accords, désaccords, caméra aberrante).
 rng = np.random.RandomState(11)

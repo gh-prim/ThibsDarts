@@ -9,6 +9,7 @@ use crate::json::Json;
 use crate::learning::{ExObs, Learner, Model};
 use crate::mqtt::Message;
 use crate::store::CalibStore;
+use crate::traces::{Trace, TraceCam};
 use crate::{Calibration, Gray, Obs};
 use std::path::Path;
 
@@ -50,7 +51,7 @@ pub enum Out {
     /// Message à publier sur MQTT.
     Publish(Message),
     /// Fléchette comptée : pour la trace et le mode Debug (les images sont encore dans le détecteur).
-    Dart { id: String, segment: String, throw: Box<Throw>, cams: Vec<String> },
+    Dart { id: String, segment: String, throw: Box<Throw>, cams: Vec<String>, trace: Box<Trace> },
     /// Le statut retenu est à republier.
     Status,
     /// Demande du hub : "poweroff", "reboot", "update" ou "factory-reset".
@@ -255,11 +256,14 @@ impl Engine {
                 self.event(vec![("type".into(), Json::Str("takeout".into()))], now_ms);
                 vec![Out::Publish(Message::new(TAKEOUT_TOPIC, format!("{{\"ts\": {now_ms}}}"), 1, false))]
             }
-            Some(Event::Dart(t)) => self.on_dart(t, now_ms),
+            Some(Event::Dart(t)) => {
+                let present: Vec<usize> = placed.iter().flatten().copied().collect();
+                self.on_dart(t, now_ms, &present)
+            }
         }
     }
 
-    fn on_dart(&mut self, t: Throw, now_ms: i64) -> Vec<Out> {
+    fn on_dart(&mut self, t: Throw, now_ms: i64, present: &[usize]) -> Vec<Out> {
         let (n, m) = dart_at(t.x, t.y, &self.calibs.rings());
         let segment = segment_name(n, m);
         let id = new_id();
@@ -283,9 +287,26 @@ impl Engine {
         if let Err(e) = self.learner.add(&id, &obs, t.x, t.y, &segment, now_ms) {
             println!("apprentissage : {e}");
         }
+        // Ce que chaque caméra a capté, pour l'écran Corriger du hub.
+        let trace_cams = present
+            .iter()
+            .map(|&i| {
+                let (before, after) = self.detector.trace_frames(i);
+                let seen = t.obs.iter().find(|(c, _)| *c == i).map(|(_, d)| (d.clone(), self.segment(d.tip[0], d.tip[1])));
+                TraceCam {
+                    name: self.slots[i].clone(),
+                    before: before.clone(),
+                    after: after.clone(),
+                    change: t.change.get(i).copied().flatten().unwrap_or(0.0),
+                    why: t.why.get(i).copied().flatten().map(|w| w.to_string()),
+                    seen,
+                }
+            })
+            .collect();
+        let trace = Box::new(Trace { id: id.clone(), ts: now_ms, x: t.x, y: t.y, segment: segment.clone(), raw: t.raw, cams: trace_cams });
         vec![
             Out::Publish(Message::new(DART_TOPIC, dart_message(&id, now_ms, n, m, Some([t.x, t.y]), "vision"), 1, false)),
-            Out::Dart { id, segment, throw: Box::new(t), cams },
+            Out::Dart { id, segment, throw: Box::new(t), cams, trace },
         ]
     }
 

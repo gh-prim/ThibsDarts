@@ -6,3 +6,4 @@ description = "Détection des fléchettes ThibsDarts : une fléchette par camér
 
 [dependencies]
 dartimg = { path = "../dartimg" }
+dartjpeg = { path = "../dartjpeg" }

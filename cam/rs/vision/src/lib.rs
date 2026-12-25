@@ -14,6 +14,7 @@
 //! - `http` : le petit serveur HTTP de la page de calibration et de l'aperçu ;
 //! - `mqtt` : le lien avec le hub ;
 //! - `png` : lecture et écriture des PNG gris (masques des traces, images de référence) ;
+//! - `traces` : ce que chaque caméra a capté des dernières fléchettes (écran Corriger du hub) ;
 //! - `service` : le cœur du service (partie en cours, pauses du projecteur, messages au hub) ;
 //! - `light` : comparaisons qui ignorent un changement de lumière d'ensemble.
 
@@ -37,6 +38,7 @@ pub mod plane;
 pub mod png;
 pub mod service;
 pub mod store;
+pub mod traces;
 
 pub use calib::Calibration;
 pub use dart::{Dart, Finder, Reject};

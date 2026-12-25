@@ -277,6 +277,27 @@ fn comme_python() {
                     let vision_py = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vision");
                     let out = Command::new(&py).args(["-c", code]).arg(&data).arg(vision_py).arg(id).output().unwrap();
                     assert!(out.status.success(), "trace du Rust illisible par Python : {}", String::from_utf8_lossy(&out.stderr));
+                    // L'image avec ses repères, dessinée par le Rust à partir de la trace.
+                    let json = store.get(id).unwrap();
+                    let fake = Calibrated { cal: cams[0].1.clone(), points: vec![[640.0, 360.0]], size: (1280, 720), rings: Default::default(), board: Vec::new(), full: false };
+                    let mask = vision::png::read_gray(&std::fs::read(store.path(id).unwrap().join("bas-masque.png")).unwrap()).unwrap();
+                    let plain = vision::draw::trace_image(&cams[0].3, &json, "Bas", None, None, false, false).unwrap();
+                    assert_eq!(plain, vision::draw::Rgb::from_gray(&cams[0].3), "sans repères : l'image seule");
+                    let drawn = vision::draw::trace_image(&cams[0].3, &json, "Bas", Some(&fake), Some(&mask), true, false).unwrap();
+                    let changed = drawn.data.chunks(3).zip(plain.data.chunks(3)).filter(|(a, b)| a != b).count();
+                    assert!((3000..200_000).contains(&changed), "repères : {changed} pixels dessinés");
+                    let d = plain.data.len() / 3;
+                    assert!(drawn.data.chunks(3).filter(|p| *p == [255, 255, 255]).count() < d / 50);
+                    let zoomed = vision::draw::trace_image(&cams[0].3, &json, "Bas", Some(&fake), Some(&mask), true, true).unwrap();
+                    assert_eq!((zoomed.width, zoomed.height), (960, 540));
+                    assert!(vision::draw::trace_image(&cams[0].3, &json, "Inconnue", None, None, true, false).is_none());
+                    let mut board = vision::draw::Rgb::from_gray(&cams[0].2);
+                    vision::draw::draw_board(&mut board, &fake, vision::draw::YELLOW, true);
+                    if let Ok(show) = std::env::var("VISION_SHOW") {
+                        std::fs::write(Path::new(&show).join("trace.jpg"), drawn.to_jpeg(88)).unwrap();
+                        std::fs::write(Path::new(&show).join("zoom.jpg"), zoomed.to_jpeg(88)).unwrap();
+                        std::fs::write(Path::new(&show).join("cible.jpg"), board.to_jpeg(88)).unwrap();
+                    }
                     traces_ok += 1;
                 }
             }

@@ -21,6 +21,9 @@ const RINGS: [(&str, f64, &str, &str); 5] = [
     ("sur", 380.0, "Bord du surround", "Bord extérieur du surround gris"),
 ];
 
+/// Écart de numéros au-delà duquel un « set » plus ancien est pris pour un écran rouvert.
+const SEQ_WINDOW: i64 = 20;
+
 fn ring_name(key: &str) -> &'static str {
     RINGS.iter().find(|r| r.0 == key).map_or("", |r| r.2)
 }
@@ -390,9 +393,10 @@ impl Guide {
             "move" => self.ptr = ((self.ptr.0 + num("dx")).clamp(0.0, w), (self.ptr.1 + num("dy")).clamp(0.0, h)),
             "set" => {
                 // Position absolue envoyée en continu par l'iPhone ; une requête plus ancienne arrivée
-                // en retard est ignorée (numéro de séquence).
+                // en retard est ignorée (numéro de séquence). L'iPhone envoie au plus 3 requêtes à la fois :
+                // un numéro bien plus petit vient d'un écran rouvert, qui repart de 1, et il est accepté.
                 let seq = num("seq") as i64;
-                if seq != 0 && seq < self.seq {
+                if seq != 0 && seq < self.seq && seq >= self.seq - SEQ_WINDOW {
                     return obj(vec![("ptr", pt(self.ptr)), ("seq", Json::Num(self.seq as f64))]);
                 }
                 self.seq = seq;

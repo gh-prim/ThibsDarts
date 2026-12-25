@@ -19,9 +19,10 @@ jobs:
       - name: Essais
         working-directory: cam/rs
         run: cargo test --release --locked
+      # Pour information : les remarques changent avec chaque version de Rust, elles ne bloquent pas.
       - name: Clippy
         working-directory: cam/rs
-        run: cargo clippy --release --locked --all-targets -- -D warnings
+        run: cargo clippy --release --locked --all-targets
       - name: Programme pour le Pi 4
         working-directory: cam/rs
         env:

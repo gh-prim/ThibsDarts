@@ -20,11 +20,15 @@ Environment=WLR_LIBINPUT_NO_DEVICES=1
 # Curseur invisible : cage dessine sinon une flèche au milieu de l'image projetée.
 Environment=XCURSOR_PATH=/opt/thibsdarts/cam/projector/cursor:/opt/thibsdarts-cam/projector/cursor XCURSOR_THEME=default
 ExecStartPre=/bin/bash -c 'until (exec 3<>/dev/tcp/127.0.0.1/8082) 2>/dev/null; do sleep 1; done'
-# Le vidéoprojecteur annonce 1280x800 mais n'affiche rien dans ce mode : chaque sortie passe en
-# KIOSK_MODE avant Chromium (sans wlr-randr ou sans ce mode, on garde celui par défaut).
+# HDMI 0 (HDMI-A-1) est forcé allumé au démarrage (cmdline) : il se dit toujours branché, même vide.
+# Si un écran est vraiment branché sur HDMI 1 (HDMI-A-2), on éteint HDMI 0 (sinon cage étend l'image
+# sur les deux et le projecteur n'en voit qu'un bout) et on garde le mode natif de l'écran : l'Acer
+# X134PWH n'affiche rien en 1280x720 sur ce port, seulement en 1280x800. Sinon HDMI 0 passe en
+# KIOSK_MODE (sans wlr-randr ou sans ce mode, on garde celui par défaut).
 Environment=KIOSK_MODE=1280x720@60Hz
-ExecStart=/usr/bin/cage -d -- /bin/sh -c 'for o in $$(wlr-randr 2>/dev/null | grep -o "^[^ ]*"); do \
-  wlr-randr --output $$o --mode $$KIOSK_MODE || true; done; \
+ExecStart=/usr/bin/cage -d -- /bin/sh -c 'if grep -qx connected /sys/class/drm/card*-HDMI-A-2/status 2>/dev/null; then \
+  wlr-randr --output HDMI-A-1 --off || true; wlr-randr --output HDMI-A-2 --on --preferred || true; \
+  else wlr-randr --output HDMI-A-1 --mode $$KIOSK_MODE || true; fi; \
   exec /usr/bin/chromium --kiosk --noerrdialogs --disable-infobars --no-first-run \
   --disable-session-crashed-bubble --disable-features=Translate,TranslateUI --lang=fr --accept-lang=fr --password-store=basic \
   --check-for-update-interval=31536000 --ozone-platform=wayland --user-data-dir=/tmp/thibsdarts-kiosk \

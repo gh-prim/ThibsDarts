@@ -10,6 +10,7 @@ use crate::http::{Reply, Request};
 use crate::identity::{self, RefStore};
 use crate::json::Json;
 use crate::mqtt::Message;
+use crate::projector::Projector;
 use crate::service::{Engine, Input, Out, MOTION_TOPIC, PRESET_NAMES, STATUS_TOPIC};
 use crate::traces::{slug, TraceStore};
 use crate::{Config, Gray};
@@ -141,6 +142,8 @@ pub struct App {
     notes: Mutex<mpsc::Sender<Note>>,
     /// Vers le hub (MQTT). Absent : les messages sont perdus (essais).
     pub out: OnceLock<Box<dyn Fn(Message) + Send + Sync>>,
+    /// Vidéoprojecteur du même service, s'il tourne (mesure du retard des caméras).
+    pub projector: OnceLock<Arc<Projector>>,
     health: Mutex<(f64, Vec<(String, Json)>)>,
     stop: AtomicBool,
 }
@@ -161,6 +164,7 @@ impl App {
             backend,
             notes: Mutex::new(tx),
             out: OnceLock::new(),
+            projector: OnceLock::new(),
             health: Mutex::new((f64::MIN, Vec::new())),
             stop: AtomicBool::new(false),
             settings,
@@ -626,6 +630,79 @@ impl App {
         j.obj().is_some().then_some(j)
     }
 
+    /// Retard des caméras : la page du projecteur passe au noir (puis revient) à un instant connu,
+    /// on mesure quand chaque caméra le voit arriver ici. Compte aussi l'affichage de la page et
+    /// du projecteur (quelques dizaines de ms).
+    pub fn lag_test(self: &Arc<Self>, rounds: usize) -> Json {
+        let Some(projector) = self.projector.get() else { return obj(vec![("error", s("projecteur absent"))]) };
+        let before = projector.last("debug").unwrap_or_else(|| obj(vec![("on", Json::Bool(false)), ("projector", Json::Bool(true))]));
+        let with = |on: bool| {
+            let mut d = before.clone();
+            if let Json::Obj(o) = &mut d {
+                o.retain(|e| e.0 != "projector");
+                o.push(("projector".into(), Json::Bool(on)));
+            }
+            d
+        };
+        let cams: Vec<Arc<Camera>> = self.ordered().into_iter().filter(|c| c.plugged()).collect();
+        let name = |c: &Camera| c.label().unwrap_or_else(|| c.id.clone());
+        let touch = || cams.iter().for_each(|c| c.touch());
+        let pause = |seconds: f64| {
+            let end = now() + seconds;
+            while now() < end {
+                touch();
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        // Luminosité du milieu de l'image (lue en 1/8 dans le JPEG : presque rien à calculer).
+        let mut dc = Gray::new();
+        let mut level = |shot: &camera::Shot| {
+            dartjpeg::Frame::parse(&shot.jpeg).ok()?.luma_dc(&mut dc).ok()?;
+            let (w, h) = (dc.width, dc.height);
+            let (mut sum, mut n) = (0u64, 0u64);
+            for y in h / 4..3 * h / 4 {
+                for &v in &dc.row(y)[w / 4..3 * w / 4] {
+                    sum += v as u64;
+                    n += 1;
+                }
+            }
+            (n > 0).then(|| sum as f64 / n as f64)
+        };
+        pause(1.0);
+        let mut out: Vec<Vec<Json>> = vec![Vec::new(); cams.len()];
+        for r in 0..rounds * 2 {
+            let dark = r % 2 == 0;
+            let shots: Vec<Option<camera::Shot>> = cams.iter().map(|c| c.shot()).collect();
+            let base: Vec<Option<f64>> = shots.iter().map(|s| s.as_ref().and_then(&mut level)).collect();
+            let mut seen: Vec<u64> = shots.iter().map(|s| s.as_ref().map_or(0, |s| s.seq)).collect();
+            let mut found: Vec<Option<f64>> = vec![None; cams.len()];
+            let t0 = now();
+            projector.send("debug", &with(!dark), false);
+            while found.iter().any(Option::is_none) && now() - t0 < 3.0 {
+                touch();
+                for (k, c) in cams.iter().enumerate() {
+                    let Some(shot) = c.shot().filter(|s| found[k].is_none() && s.seq != seen[k]) else { continue };
+                    seen[k] = shot.seq;
+                    if let (Some(v), Some(b)) = (level(&shot), base[k]) {
+                        if (v - b).abs() > f64::max(8.0, 0.12 * b) {
+                            found[k] = Some(((shot.t - t0) * 1000.0).round());
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(3));
+            }
+            for (k, f) in found.iter().enumerate() {
+                out[k].push(obj(vec![(if dark { "noir" } else { "retour" }, opt(*f, Json::Num))]));
+            }
+            pause(1.5);
+        }
+        projector.send("debug", &before, true);
+        obj(vec![
+            ("cams", Json::Obj(cams.iter().zip(out).map(|(c, v)| (name(c), Json::Arr(v))).collect())),
+            ("fps", Json::Obj(cams.iter().map(|c| (name(c), round(c.info().fps, 1))).collect())),
+        ])
+    }
+
     /// Une requête HTTP : pages, images et réglages.
     pub fn handle(self: &Arc<Self>, req: &Request, reply: &mut Reply) -> std::io::Result<()> {
         let parts = req.parts();
@@ -633,8 +710,7 @@ impl App {
         match (req.method.as_str(), &parts[..]) {
             ("GET", [] | ["calib"]) => reply.send(200, "text/html; charset=utf-8", CALIB_PAGE.as_bytes()),
             ("GET", ["detect"]) => json(reply, &self.detect_status()),
-            // Retard des caméras, mesuré avec le projecteur : pas encore dans cette version.
-            ("GET", ["lagtest"]) => reply.json(200, "{\"error\": \"projecteur absent\"}"),
+            ("GET", ["lagtest"]) => json(reply, &self.lag_test(3)),
             ("GET", ["status"]) => {
                 let cams = self.cams_status(&self.engine());
                 let known = lock(&self.refs).names().into_iter().map(Json::Str).collect();

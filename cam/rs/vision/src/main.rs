@@ -8,6 +8,7 @@ use std::sync::Arc;
 use vision::app::{App, Settings};
 use vision::camera::{Backend, Folders};
 use vision::mqtt::{Client, Message, Options};
+use vision::projector::{self, Projector};
 use vision::{debugmode, http, service};
 
 fn backend() -> Arc<dyn Backend> {
@@ -54,6 +55,7 @@ fn system_bootstrap(app: Arc<App>) {
 fn main() -> std::io::Result<()> {
     let settings = Settings::from_env();
     let (host, port, http_port) = (settings.mqtt.0.clone(), settings.mqtt.1, settings.port);
+    let projector_port: u16 = std::env::var("PROJECTOR_HTTP_PORT").ok().and_then(|v| v.parse().ok()).unwrap_or(8082);
     let app = App::start(settings, backend())?;
     let subscriptions = [
         (service::CMD_TOPIC, 1),
@@ -84,6 +86,26 @@ fn main() -> std::io::Result<()> {
         move |_, m| b.on_message(&m),
     );
     let _ = app.out.set(Box::new(move |m: Message| client.publish(&m.topic, m.payload, m.qos, m.retain)));
+    // Le vidéoprojecteur tourne dans le même service, comme dans la version Python.
+    let projector = Projector::open(&app.settings.data_dir);
+    let _ = app.projector.set(projector.clone());
+    let p = projector.clone();
+    let light = Client::start(
+        Options {
+            host: app.settings.mqtt.0.clone(),
+            port: app.settings.mqtt.1,
+            client_id: format!("dartos-cam-projector-{}", &service::new_id()[..6]),
+            keepalive: 30,
+            will: None,
+            subscriptions: projector::TOPICS.iter().map(|t| (t.0.to_string(), 1)).collect(),
+        },
+        |_| {},
+        move |_, m| p.on_message(&m),
+    );
+    let _ = projector.out.set(Box::new(move |m: Message| light.publish(&m.topic, m.payload, m.qos, m.retain)));
+    let listener = std::net::TcpListener::bind(("0.0.0.0", projector_port))?;
+    println!("projecteur sur le port {projector_port}");
+    std::thread::Builder::new().name("projecteur".into()).spawn(move || http::serve(listener, move |req, reply| projector.handle(req, reply)))?;
     let a = app.clone();
     std::thread::spawn(move || system_bootstrap(a));
     let listener = std::net::TcpListener::bind(("0.0.0.0", http_port))?;

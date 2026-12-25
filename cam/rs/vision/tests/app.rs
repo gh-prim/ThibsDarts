@@ -422,3 +422,48 @@ fn flechette_de_bout_en_bout() {
     assert!(!flag(&svc.get("/detect"), "detecting"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Retard des caméras : la page projetée passe au noir puis revient, et chaque caméra le voit
+/// 60 ms plus tard. La mesure doit retrouver ce retard, et remettre le projecteur comme avant.
+#[test]
+fn retard_des_cameras() {
+    let flat = |level: u8| {
+        let mut out = Vec::new();
+        dartjpeg::encode_gray(&vec![level; 640 * 360], 640, 360, 90, &mut out);
+        Arc::new(out)
+    };
+    let (bright, dark) = (flat(170), flat(40));
+    let cams = Script::default();
+    cams.set("0-1", &bright);
+    cams.set("0-2", &bright);
+    let svc = start("retard", &cams);
+    wait("caméras vues", 10.0, || cams_of(&svc.get("/status")).len() == 2);
+
+    let projector = vision::projector::Projector::open(&svc.data);
+    projector.send("debug", &Json::parse(r#"{"on": true, "projector": true}"#).unwrap(), true);
+    let _ = svc.app.projector.set(projector.clone());
+    // La « page projetée » : elle éteint ou rallume l'image, vue par les caméras 60 ms après.
+    let (page, seen) = (projector.subscribe(), cams.clone());
+    std::thread::spawn(move || {
+        for event in page {
+            let event = String::from_utf8_lossy(&event).into_owned();
+            let Some(data) = event.strip_prefix("event: debug\ndata: ").and_then(|d| Json::parse(d.trim())) else { continue };
+            std::thread::sleep(Duration::from_millis(60));
+            let image = if flag(&data, "projector") { &bright } else { &dark };
+            seen.set("0-1", image);
+            seen.set("0-2", image);
+        }
+    });
+    let lag = svc.get("/lagtest");
+    for name in ["0-1", "0-2"] {
+        let rounds = lag.get("cams").and_then(|c| c.get(name)).and_then(Json::arr).unwrap_or_else(|| panic!("{name} absente : {}", lag.compact()));
+        assert_eq!(rounds.len(), 6);
+        for (k, r) in rounds.iter().enumerate() {
+            let ms = r.get(if k % 2 == 0 { "noir" } else { "retour" }).and_then(Json::num).unwrap_or_else(|| panic!("{name}, passage {k} : pas vu ({})", lag.compact()));
+            assert!((55.0..150.0).contains(&ms), "{name}, passage {k} : {ms} ms pour 60 ms de retard");
+        }
+        assert!(lag.get("fps").and_then(|f| f.get(name)).and_then(Json::num).is_some_and(|f| f > 50.0));
+    }
+    assert_eq!(projector.last("debug"), Json::parse(r#"{"on": true, "projector": true}"#), "le projecteur est remis comme avant");
+    println!("retard des caméras : {}", lag.get("cams").unwrap().compact());
+}

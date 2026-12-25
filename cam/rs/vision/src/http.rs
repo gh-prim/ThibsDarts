@@ -96,6 +96,19 @@ impl Reply<'_> {
         }
         Ok(())
     }
+
+    /// Flux d'événements sans fin (SSE) pour une page : `next` rend le prochain bloc de texte (il
+    /// attend qu'il arrive), ou `None` pour arrêter. S'arrête aussi quand la page se ferme.
+    pub fn events(&mut self, mut next: impl FnMut() -> Option<Arc<Vec<u8>>>) -> std::io::Result<()> {
+        self.sent = true;
+        self.keep = false;
+        self.stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n")?;
+        while let Some(block) = next() {
+            self.stream.write_all(&block)?;
+            self.stream.flush()?;
+        }
+        Ok(())
+    }
 }
 
 fn read_line(r: &mut BufReader<TcpStream>) -> std::io::Result<String> {

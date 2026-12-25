@@ -21,7 +21,9 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
 (() => {
   const cv = document.getElementById('c');
   FX.init(cv, '/heads/');
-  if (document.fonts && document.fonts.load) document.fonts.load('40px "Permanent Marker"').catch(() => {});
+  // Nombre d'images à redessiner même si l'image est fixe (événement reçu, police chargée...).
+  let dirty = 2;
+  if (document.fonts && document.fonts.load) document.fonts.load('40px "Permanent Marker"').then(() => { dirty = 2; }).catch(() => {});
   let mode = 'show', H = null, projOn = true;
 
   // Homographie qui envoie 4 points src sur 4 points dst (système 8 x 8).
@@ -96,6 +98,10 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
   }
 
   const es = new EventSource('/events');
+  // Tout événement du serveur peut changer l'image : on redessine.
+  const listen = es.addEventListener.bind(es);
+  es.addEventListener = (name, f) => listen(name, e => { dirty = 2; f(e); });
+  addEventListener('resize', () => { dirty = 2; });
   // Après une mise à jour, le serveur redémarre : la page se recharge pour prendre le nouveau code (fx.js).
   let dropped = false;
   es.addEventListener('error', () => { dropped = true; });
@@ -142,7 +148,8 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;cursor:none}
   let last = performance.now(), lastPing = 0;
   (function loop(now) {
     const dt = Math.min(.05, (now - last) / 1000); last = now;
-    FX.frame(dt, now, mode);
+    // Image fixe en partie : on ne redessine pas (sinon Chromium prend un cœur pour la même image).
+    if (dirty > 0 || !FX.still(now, mode)) { FX.frame(dt, now, mode); if (dirty > 0) dirty--; }
     // Une animation peut en lancer d'autres (feux d'artifice) : on prolonge la pause si besoin.
     if (now - lastPing > 500) { lastPing = now; if (FX.busyFor() > 0) light(false); }
     requestAnimationFrame(loop);

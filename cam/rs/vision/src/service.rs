@@ -353,7 +353,7 @@ impl Engine {
         outs
     }
 
-    fn event(&mut self, mut e: Vec<(String, Json)>, now_ms: i64) {
+    pub fn event(&mut self, mut e: Vec<(String, Json)>, now_ms: i64) {
         e.push(("ts".into(), Json::Num(now_ms as f64)));
         self.events.push(Json::Obj(e));
         if self.events.len() > 20 {

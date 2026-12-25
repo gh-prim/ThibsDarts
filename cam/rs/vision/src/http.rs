@@ -27,7 +27,7 @@ impl Request {
 
     /// Morceaux du chemin : "/cam/0-2/calib" -> ["cam", "0-2", "calib"].
     pub fn parts(&self) -> Vec<&str> {
-        self.path.trim_matches('/').split('/').collect()
+        self.path.split('/').filter(|p| !p.is_empty()).collect()
     }
 }
 

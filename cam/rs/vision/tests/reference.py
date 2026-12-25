@@ -221,6 +221,22 @@ def sequences():
     finish()
 
 
+def app_scene():
+    """Une cible vue par les 3 caméras, vide puis avec une fléchette, en JPEG comme une vraie
+    caméra, et les 17 points à cliquer de chaque caméra : pour l'essai du service entier."""
+    np.random.seed(7)
+    board = [detector.spec_point(k, a, detector.STANDARD_RINGS) for k, a in detector.CALIB_SPEC]
+    for i, d in enumerate(detector.PRESET_DIRS.values()):
+        R, t = T.pose(d)
+        pts, _ = cv2.projectPoints(np.float64([(x, y, 0) for x, y in board]), cv2.Rodrigues(R)[0], t, K, None)
+        emit("points", *[float(v) for v in pts.ravel()])
+        for name, darts in (("vide", []), ("fleche", [(40, 60)])):
+            cv2.imwrite(os.path.join(out_dir, f"app_{name}_{i}.jpg"), T.render(R, t, tex, darts), [cv2.IMWRITE_JPEG_QUALITY, 95])
+    finish()
+
+
+if mode == "app":
+    app_scene()
 if mode == "sequences":
     sequences()
 

@@ -18,7 +18,7 @@ mod encode;
 mod huffman;
 mod idct;
 
-pub use encode::{encode_gray, encode_rgb};
+pub use encode::{encode_gray, encode_rgb, with_standard_tables};
 use huffman::{Bits, Table};
 
 /// Erreur de lecture d'un JPEG.

@@ -316,3 +316,36 @@ fn encodeur() {
         assert!(mine > lib - 0.3, "{tag} couleur : {mine:.2} dB contre {lib:.2} dB pour cjpeg");
     }
 }
+
+/// Une image de caméra USB sans tables de Huffman : on ajoute celles de la norme, et djpeg la lit.
+#[test]
+fn tables_ajoutees() {
+    let (w, h) = (64usize, 48usize);
+    let px: Vec<u8> = (0..w * h).map(|i| ((i * 7 + i / w * 13) % 256) as u8).collect();
+    let mut jpg = Vec::new();
+    dartjpeg::encode_gray(&px, w, h, 85, &mut jpg);
+    assert!(dartjpeg::with_standard_tables(&jpg).is_none(), "tables déjà là : image laissée telle quelle");
+    // On retire les tables, comme le fait une caméra USB.
+    let mut bare = Vec::new();
+    let mut i = 2;
+    bare.extend_from_slice(&jpg[..2]);
+    loop {
+        let len = 2 + u16::from_be_bytes([jpg[i + 2], jpg[i + 3]]) as usize;
+        if jpg[i + 1] == 0xDA {
+            bare.extend_from_slice(&jpg[i..]);
+            break;
+        }
+        if jpg[i + 1] != 0xC4 {
+            bare.extend_from_slice(&jpg[i..i + len]);
+        }
+        i += len;
+    }
+    assert!(bare.len() < jpg.len());
+    let fixed = dartjpeg::with_standard_tables(&bare).expect("tables ajoutées");
+    let (mut a, mut b, mut c) = (dartjpeg::Gray::new(), dartjpeg::Gray::new(), dartjpeg::Gray::new());
+    dartjpeg::Frame::parse(&jpg).unwrap().luma_full(&mut a).unwrap();
+    dartjpeg::Frame::parse(&bare).unwrap().luma_full(&mut b).unwrap();
+    dartjpeg::Frame::parse(&fixed).unwrap().luma_full(&mut c).unwrap();
+    assert!(a.data == b.data && a.data == c.data);
+    assert!(dartjpeg::with_standard_tables(b"pas un jpeg").is_none());
+}

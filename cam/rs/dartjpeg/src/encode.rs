@@ -237,3 +237,42 @@ pub fn encode_rgb(px: &[u8], width: usize, height: usize, quality: u8, out: &mut
     }
     encode(&[&planes[0], &planes[1], &planes[2]], width, height, quality, out);
 }
+
+/// Beaucoup de caméras USB envoient du MJPEG sans tables de Huffman (celles de la norme sont
+/// sous-entendues), ce que certains navigateurs refusent. Rend une copie de l'image avec les
+/// tables de la norme ajoutées, ou `None` si l'image a déjà les siennes (ou n'est pas un JPEG).
+pub fn with_standard_tables(jpeg: &[u8]) -> Option<Vec<u8>> {
+    if jpeg.len() < 4 || jpeg[0] != 0xFF || jpeg[1] != 0xD8 {
+        return None;
+    }
+    let mut i = 2;
+    while i + 4 <= jpeg.len() {
+        if jpeg[i] != 0xFF {
+            return None;
+        }
+        match jpeg[i + 1] {
+            0xC4 => return None,
+            0xDA => {
+                let mut out = Vec::with_capacity(jpeg.len() + 432);
+                out.extend_from_slice(&jpeg[..i]);
+                let tables: [(u8, &[u8; 16], &[u8]); 4] = [
+                    (0x00, &DC_LUMA.0, &DC_LUMA.1),
+                    (0x10, &AC_LUMA_COUNTS, &AC_LUMA_SYMS),
+                    (0x01, &DC_CHROMA.0, &DC_CHROMA.1),
+                    (0x11, &AC_CHROMA_COUNTS, &AC_CHROMA_SYMS),
+                ];
+                for (id, counts, syms) in tables {
+                    let mut b = vec![id];
+                    b.extend_from_slice(&counts[..]);
+                    b.extend_from_slice(syms);
+                    segment(&mut out, 0xC4, &b);
+                }
+                out.extend_from_slice(&jpeg[i..]);
+                return Some(out);
+            }
+            0xFF => i += 1,
+            _ => i += 2 + u16::from_be_bytes([jpeg[i + 2], jpeg[i + 3]]) as usize,
+        }
+    }
+    None
+}

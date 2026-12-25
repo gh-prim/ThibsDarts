@@ -12,6 +12,8 @@
 //! - `board` : quel segment de la cible est touché ;
 //! - `learning` : les ajustements appris des corrections du joueur ;
 //! - `identity` : reconnaître chaque caméra à sa vue, quel que soit le port USB ;
+//! - `app` : le service entier (caméras, pages, hub, détection) ;
+//! - `camera`, `v4l2` : les caméras USB, ouvertes seulement quand on les regarde ;
 //! - `debugmode` : les photos de chaque décision, pour comprendre une erreur après coup ;
 //! - `draw` : les repères dessinés sur les images (cible calibrée, fléchette vue par chaque caméra) ;
 //! - `http` : le petit serveur HTTP de la page de calibration et de l'aperçu ;
@@ -24,9 +26,11 @@
 // Les comparaisons niées (`!(x <= limite)`) sont voulues : une valeur non finie doit être refusée.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+pub mod app;
 pub mod board;
 pub mod calib;
 pub mod calibrate;
+pub mod camera;
 pub mod dart;
 pub mod debugmode;
 pub mod detector;
@@ -45,6 +49,7 @@ pub mod png;
 pub mod service;
 pub mod store;
 pub mod traces;
+pub mod v4l2;
 
 pub use calib::Calibration;
 pub use dart::{Dart, Finder, Reject};

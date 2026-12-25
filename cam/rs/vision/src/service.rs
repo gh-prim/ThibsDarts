@@ -402,10 +402,8 @@ impl Engine {
                     return vec![Out::Publish(self.debug.set(&d))];
                 }
             }
-            debugmode::MARK_TOPIC => {
-                if !m.retain {
-                    return vec![Out::Mark(body.filter(|b| b.obj().is_some()).unwrap_or(Json::Obj(Vec::new())))];
-                }
+            debugmode::MARK_TOPIC if !m.retain => {
+                return vec![Out::Mark(body.filter(|b| b.obj().is_some()).unwrap_or(Json::Obj(Vec::new())))];
             }
             debugmode::TRUTH_TOPIC => {
                 if let Some(d) = body.filter(|b| b.obj().is_some() && !m.retain && self.debug.on) {

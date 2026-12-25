@@ -1,0 +1,8 @@
+[package]
+name = "dartimg"
+version = "0.1.0"
+edition = "2021"
+description = "Traitement d'image de la détection ThibsDarts : flou, différence, morphologie, taches"
+
+[dependencies]
+dartjpeg = { path = "../dartjpeg" }

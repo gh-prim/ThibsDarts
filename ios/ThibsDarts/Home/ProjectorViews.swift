@@ -244,10 +244,17 @@ struct ProjectorCalibView: View {
         dirty = false
         seq += 1
         inFlight += 1
-        guard let req = request("guide", ["action": "set", "x": Double(p.x), "y": Double(p.y), "seq": seq]) else { inFlight -= 1; return }
+        let sent = seq
+        guard let req = request("guide", ["action": "set", "x": Double(p.x), "y": Double(p.y), "seq": sent]) else { inFlight -= 1; return }
         Task {
-            _ = try? await URLSession.shared.data(for: req)
+            let data = try? await URLSession.shared.data(for: req).0
             inFlight -= 1
+            // Réponse du Pi : la croix bloquée au bord de l'image (sinon il faut « remonter » tout le
+            // dépassement avant qu'elle bouge), et son numéro s'il en garde un plus grand (écran rouvert).
+            if let data, let r = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                if let n = r["seq"] as? Int, n > seq { seq = n }
+                if sent == seq, !dirty, let q = r["ptr"] as? [Double], q.count == 2 { ptr = CGPoint(x: q[0], y: q[1]) }
+            }
             if dirty { flush() }
         }
     }

@@ -41,6 +41,9 @@ def _targets():
     return out
 
 
+# Écart de numéros au-delà duquel un « set » plus ancien est pris pour un écran rouvert.
+SEQ_WINDOW = 20
+
 TARGETS = _targets()
 BY_ID = {t["id"]: t for t in TARGETS}
 
@@ -237,9 +240,10 @@ class Guide:
                 self.ptr = [max(0.0, min(W, self.ptr[0] + dx)), max(0.0, min(H, self.ptr[1] + dy))]
             elif a == "set":
                 # Position absolue envoyée en continu par l'iPhone ; une requête plus ancienne arrivée
-                # en retard est ignorée (numéro de séquence).
+                # en retard est ignorée (numéro de séquence). L'iPhone envoie au plus 3 requêtes à la fois :
+                # un numéro bien plus petit vient d'un écran rouvert, qui repart de 1, et il est accepté.
                 seq = int(b.get("seq", 0))
-                if seq and seq < self.seq:
+                if seq and self.seq - SEQ_WINDOW <= seq < self.seq:
                     return {"ptr": self.ptr, "seq": self.seq}
                 self.seq = seq
                 W, H = self._screen()

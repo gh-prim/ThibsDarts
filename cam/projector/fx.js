@@ -649,6 +649,7 @@
     // Pendant une animation, l'éclairage blanc de la cible baisse fortement : sinon il noie les couleurs.
     const busy = live.some(e => !e.base) || parts.length > 0;
     fxDim += ((busy ? .12 : 1) - fxDim) * Math.min(1, dt * (busy ? 14 : 10));
+    if (!busy && fxDim > .995) fxDim = 1;  // image fixe exacte : still() peut alors arrêter de redessiner
     boardLight = Math.min(boardLight, fxDim);
     if (boardLight > 0.01) { if (playing) steady(boardLight); else if (scene === 'stats') statsHeat(boardLight); else idle(now / 1000, boardLight); }
     // Nom du jeu : pleine intensité hors effets, caché pendant le check-out (la route tourne à sa place).
@@ -688,8 +689,15 @@
     return t;
   }
 
+  // Image fixe : rien ne bouge, redessiner donnerait la même image. La page arrête alors de redessiner
+  // (Chromium tombe près de 0 % de CPU) jusqu'au prochain événement. Hors partie, l'accueil est animé.
+  function still(now, mode) {
+    if (mode !== 'pattern' && !playing && scene !== 'stats') return false;
+    return effects.length === 0 && parts.length === 0 && shake <= 0 && fxDim === 1 && now >= coUntil;
+  }
+
   window.FX = {
-    MMW, MMH, K, LCW, LCH, CX, CY, CAL_MM, init, frame, dart, busyFor, clockWin,
+    MMW, MMH, K, LCW, LCH, CX, CY, CAL_MM, init, frame, dart, busyFor, still, clockWin,
     setPlaying(v) { playing = !!v; },
     // Écran du hub hors partie : accueil, partie ou entrainement (animation d'attente).
     setScene(v) { scene = v || 'accueil'; },

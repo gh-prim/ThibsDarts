@@ -43,7 +43,7 @@ impl Settings {
             port: env("CAM_HTTP_PORT").and_then(|v| v.parse().ok()).unwrap_or(8081),
             version: release_version(),
             mqtt: (env("MQTT_HOST").unwrap_or_else(|| "192.168.1.239".into()), env("MQTT_PORT").and_then(|v| v.parse().ok()).unwrap_or(1883)),
-            detect_fps: env("VISION_DETECT_FPS").and_then(|v| v.parse().ok()).filter(|v| *v > 0.0).unwrap_or(30.0),
+            detect_fps: env("VISION_DETECT_FPS").and_then(|v| v.parse().ok()).filter(|v| *v > 0.0).unwrap_or(15.0),
             dry_power: env("DARTOS_DRY_POWER").as_deref() == Some("1"),
         }
     }

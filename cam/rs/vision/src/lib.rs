@@ -11,6 +11,7 @@
 //! - `fuse` : position de la pointe à partir de plusieurs caméras ;
 //! - `board` : quel segment de la cible est touché ;
 //! - `learning` : les ajustements appris des corrections du joueur ;
+//! - `identity` : reconnaître chaque caméra à sa vue, quel que soit le port USB ;
 //! - `http` : le petit serveur HTTP de la page de calibration et de l'aperçu ;
 //! - `mqtt` : le lien avec le hub ;
 //! - `png` : lecture et écriture des PNG gris (masques des traces, images de référence) ;
@@ -29,6 +30,7 @@ pub mod detector;
 pub mod fitline;
 pub mod fuse;
 pub mod http;
+pub mod identity;
 pub mod json;
 pub mod learning;
 pub mod light;

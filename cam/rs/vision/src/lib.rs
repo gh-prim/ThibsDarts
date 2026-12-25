@@ -12,6 +12,7 @@
 //! - `board` : quel segment de la cible est touché ;
 //! - `learning` : les ajustements appris des corrections du joueur ;
 //! - `mqtt` : le lien avec le hub ;
+//! - `service` : le cœur du service (partie en cours, pauses du projecteur, messages au hub) ;
 //! - `light` : comparaisons qui ignorent un changement de lumière d'ensemble.
 
 // Les comparaisons niées (`!(x <= limite)`) sont voulues : une valeur non finie doit être refusée.
@@ -30,6 +31,7 @@ pub mod light;
 pub mod linalg;
 pub mod mqtt;
 pub mod plane;
+pub mod service;
 pub mod store;
 
 pub use calib::Calibration;

@@ -6,8 +6,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use vision::fitline::{fit_line_huber, FitScratch};
 use vision::light::{changed_light, match_light};
+use vision::calibrate::Calibrated;
+use vision::json::Json;
+use vision::mqtt::Message;
 use vision::plane::{on_plane, PlaneScratch};
+use vision::service::{Engine, Input, Out, CMD_TOPIC, DART_TOPIC, LIGHT_TOPIC, STATE_TOPIC, TAKEOUT_TOPIC, TURN_TOPIC};
 use vision::{fuse, pair_agrees, Calibration, Config, Dart, Detector, Event, Finder, Frames, Gray, Obs, Reject};
+
+const NAMES: [&str; 3] = ["Bas", "Haut gauche", "Haut droite"];
 
 fn python() -> Option<String> {
     let py = std::env::var("DARTIMG_PYTHON").unwrap_or_else(|_| "python3".into());
@@ -429,10 +435,25 @@ fn suites_comme_python() {
     let text = std::fs::read_to_string(dir.join("cases.txt")).unwrap();
     let mut l = Lines { all: text.lines().map(|s| s.split(' ').map(String::from).collect()).collect(), at: 0 };
     let (mut steps, mut darts, mut takeouts, mut worst, mut decoded) = (0, 0, 0, 0f64, 0usize);
+    let mut via_service = 0;
     while l.peek().is_some() {
         let cfg = l.nums("seq");
         let cals: Vec<Calibration> = (0..3).map(|_| read_cal(&mut l)).collect();
         let mut det = Detector::new(3, Config { calm_s: cfg[0], early: cfg[1] == 1.0, ..Config::default() });
+        // Le même film passe aussi par le cœur du service, comme pendant une partie : il doit
+        // envoyer au hub les mêmes fléchettes et les mêmes retraits.
+        let data = dir.join(format!("data-{}", l.at));
+        std::fs::create_dir_all(&data).unwrap();
+        let mut engine = Engine::open(&data, Config { calm_s: cfg[0], early: cfg[1] == 1.0, ..Config::default() });
+        for (name, cal) in NAMES.iter().zip(&cals) {
+            let c = Calibrated { cal: cal.clone(), points: Vec::new(), size: (1280, 720), rings: Default::default(), board: Vec::new(), full: false };
+            engine.calibs.cals.push((name.to_string(), c));
+        }
+        assert!(!engine.ready(0.0, 0), "pas de partie : pas de détection");
+        let started = engine.on_message(&Message::new(STATE_TOPIC, "{\"playing\": true}", 1, false), 0);
+        assert!(matches!(started[..], [Out::Status]));
+        let mut same_cams = true;
+        let mut sent = 0;
         loop {
             match l.peek().unwrap() {
                 "end" => {
@@ -442,6 +463,7 @@ fn suites_comme_python() {
                 "end_turn" => {
                     l.next("end_turn");
                     det.end_turn();
+                    engine.on_message(&Message::new(TURN_TOPIC, "{}", 1, false), 0);
                     continue;
                 }
                 _ => {}
@@ -469,6 +491,49 @@ fn suites_comme_python() {
                 out.clone_from(fulls[i].as_ref().unwrap());
             };
             let ev = det.step(Frames { smalls: &small_refs, cals: &cal_refs, full: &mut full }, now);
+            // Le service ne regarde que les caméras calibrées : comparable tant que toutes le sont.
+            same_cams &= st[2] == st[3];
+            if same_cams {
+                let now_ms = (now * 1000.0) as i64 + 1_700_000_000_000;
+                assert!(engine.ready(now, now_ms));
+                let fulls = &fulls;
+                let mut decoders: Vec<Box<dyn FnMut(&mut Gray)>> =
+                    (0..3).map(|i| Box::new(move |out: &mut Gray| out.clone_from(fulls[i].as_ref().unwrap())) as Box<dyn FnMut(&mut Gray)>).collect();
+                let mut inputs: Vec<Input> = decoders
+                    .iter_mut()
+                    .enumerate()
+                    .filter(|(i, _)| smalls[*i].is_some())
+                    .map(|(i, d)| Input { label: NAMES[i], seq: id as u64, small: smalls[i].as_ref().unwrap(), size: (1280, 720), full: &mut **d })
+                    .collect();
+                let outs = engine.step(&mut inputs, now, now_ms);
+                match (&ev, &outs[..]) {
+                    (None, []) => {}
+                    (Some(Event::Takeout), [Out::Publish(m)]) => {
+                        assert_eq!((m.topic.as_str(), m.qos, m.retain), (TAKEOUT_TOPIC, 1, false));
+                        assert_eq!(Json::parse(std::str::from_utf8(&m.payload).unwrap()).unwrap().get("ts").unwrap().num(), Some(now_ms as f64));
+                    }
+                    (Some(Event::Dart(t)), [Out::Publish(m), Out::Dart { id: did, segment, cams, .. }]) => {
+                        assert_eq!((m.topic.as_str(), m.qos, m.retain), (DART_TOPIC, 1, false));
+                        let j = Json::parse(std::str::from_utf8(&m.payload).unwrap()).unwrap();
+                        let (n, mult) = vision::board::dart_at(t.x, t.y, &Default::default());
+                        let text = |k: &str| match j.get(k) {
+                            Some(Json::Str(s)) => s.clone(),
+                            other => panic!("{k} : {other:?}"),
+                        };
+                        let num = |k: &str| j.get(k).and_then(Json::num).unwrap();
+                        assert_eq!((text("id"), text("segment"), text("source")), (did.clone(), segment.clone(), "vision".to_string()));
+                        assert_eq!(*segment, vision::board::segment_name(n, mult));
+                        assert_eq!((num("number"), num("multiplier"), num("score"), num("ts")), (n as f64, mult as f64, (n * mult) as f64, now_ms as f64));
+                        assert!((num("x") - t.x).abs() <= 0.0501 && (num("y") - t.y).abs() <= 0.0501, "position arrondie");
+                        assert_eq!(did.len(), 36);
+                        assert_eq!(cams.len(), t.obs.len());
+                        sent += 1;
+                        assert_eq!(engine.learner.examples.last().map(|e| (e.id.clone(), e.truth_seg.clone())), Some((did.clone(), segment.clone())));
+                    }
+                    _ => panic!("image {id} : détecteur {ev:?}, service {outs:?}"),
+                }
+                assert_eq!(engine.detector.darts(), det.darts());
+            }
             let want = l.next("ev").to_vec();
             let what = format!("image {id} (t = {now:.3} s), journal : {:?}", det.logs);
             match (&ev, want[0].as_str()) {
@@ -489,7 +554,25 @@ fn suites_comme_python() {
             assert_eq!((det.darts() as f64, det.turn_over() as u8 as f64), (state[0], state[1]), "{what} : état");
             steps += 1;
         }
+        // Les exemples d'apprentissage sont sur le disque, relisibles au prochain démarrage.
+        assert_eq!(vision::learning::Learner::open(&data).examples.len(), sent);
+        via_service += sent;
+        // Animation du projecteur : pause, puis nouveau fond si l'image projetée a changé pour de bon.
+        let t = 1_800_000_000_000;
+        engine.on_message(&Message::new(LIGHT_TOPIC, format!("{{\"until\": {}, \"rebase\": true}}", t + 99_000), 0, false), t);
+        assert_eq!(engine.light_until, t + 10_000, "jamais plus de 10 s de pause");
+        assert!(!engine.ready(1e6, t + 10_299), "pause pendant l'animation et 300 ms après");
+        assert!(!engine.ready(1e6, t + 10_300), "nouveau fond juste après");
+        assert_eq!(engine.detector.darts(), 0);
+        assert!(engine.ready(1e6, t + 10_300));
+        let off = engine.on_message(&Message::new(CMD_TOPIC, "{\"action\": \"reboot\"}", 1, false), t);
+        assert!(matches!(&off[..], [Out::Power(a)] if a == "reboot"));
+        assert!(engine.on_message(&Message::new(CMD_TOPIC, "{\"action\": \"reboot\"}", 1, true), t).is_empty(), "ordre retenu ignoré");
+        engine.on_message(&Message::new(STATE_TOPIC, "pas du json", 1, false), t);
+        assert!(!engine.playing && !engine.ready(1e6, t + 20_000));
     }
+    assert!(via_service >= 10, "le service n'a envoyé que {via_service} fléchettes");
+    eprintln!("par le cœur du service : {via_service} fléchettes envoyées au hub, identiques");
     eprintln!(
         "{steps} images : {darts} fléchettes et {takeouts} retraits aux mêmes moments (pire écart {worst:.5} mm), \
          image pleine résolution demandée {decoded} fois sur {}",

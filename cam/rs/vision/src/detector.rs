@@ -254,6 +254,12 @@ impl Detector {
         }
     }
 
+    /// Oublie le fond d'une caméra (calibration refaite) : elle repart de sa prochaine image.
+    pub fn forget(&mut self, cam: usize) {
+        self.cams[cam].has_bg = false;
+        self.cams[cam].empty_small = None;
+    }
+
     /// Fond d'avant la dernière décision et image de la décision, pour la trace d'une caméra.
     pub fn trace_frames(&self, cam: usize) -> (&Gray, &Gray) {
         (&self.cams[cam].before, &self.cams[cam].cur)

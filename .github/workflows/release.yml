@@ -53,12 +53,23 @@ jobs:
           path: dist/
 
   cam:
-    runs-on: ubuntu-latest
+    # Machine arm64, comme le Pi : le programme Rust des cameras se compile sans compilation croisee.
+    runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.SRC }}
+      - name: Compiler le service cameras en Rust pour le Pi 4
+        env:
+          RUSTFLAGS: -C target-cpu=cortex-a72
+        run: |
+          rustup toolchain install stable --profile minimal
+          cd cam/rs
+          cargo build --release --locked -p vision
+          file target/release/dartos-vision
       - run: os/image/package.sh cam "$TAG" dist
+      - name: Le paquet contient le programme Rust
+        run: tar -tzf dist/thibsdarts-cam-*.tar.gz | grep -qx './cam/bin/dartos-vision'
       - uses: actions/upload-artifact@v4
         with:
           name: pkg-cam

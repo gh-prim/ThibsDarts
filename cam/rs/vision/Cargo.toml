@@ -1,0 +1,13 @@
+[package]
+name = "vision"
+version = "0.1.0"
+edition = "2021"
+description = "Détection des fléchettes ThibsDarts : une fléchette par caméra, puis croisement des caméras"
+
+[[bin]]
+name = "dartos-vision"
+path = "src/main.rs"
+
+[dependencies]
+dartimg = { path = "../dartimg" }
+dartjpeg = { path = "../dartjpeg" }

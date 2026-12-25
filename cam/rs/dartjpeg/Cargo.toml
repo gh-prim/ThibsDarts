@@ -1,0 +1,8 @@
+[package]
+name = "dartjpeg"
+version = "0.1.0"
+edition = "2021"
+description = "Décodeur JPEG spécialisé pour les caméras ThibsDarts : luminance seule, modes veille, quart et zone"
+license = "MIT"
+
+[dependencies]

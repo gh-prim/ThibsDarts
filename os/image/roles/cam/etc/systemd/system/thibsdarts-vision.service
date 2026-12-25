@@ -10,8 +10,9 @@ Group=thibs
 SupplementaryGroups=video
 Environment=MQTT_HOST=dartos-hub.local
 Environment=PYTHONUNBUFFERED=1
+# Python par défaut, Rust si /data/thibsdarts/use-rust existe (voir cam/run-vision.sh).
 WorkingDirectory=/opt/thibsdarts/cam/vision
-ExecStart=/usr/bin/python3 server.py
+ExecStart=/bin/sh /opt/thibsdarts/cam/run-vision.sh
 Restart=always
 RestartSec=3
 
